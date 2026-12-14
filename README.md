@@ -21,10 +21,11 @@ The agent never deploys. The developer deploys from Developer Studio.
 |---|---|
 | Code generator | `validate`, `generate`, `generate_diff`, `read_generated`, `compare_with_devstudio` |
 | Dependency map | `unit`, `find`, `callers`, `callees`, `impact`, `trace`, `findings` |
+| Real examples | `find_examples`: a construct's uses in the Cust workspace, then Core (skipping components the solution set leaves out), with counts per component and short excerpts |
 | Docs and skills | `search_docs`, `read_doc`, `list_skills`, `read_skill` (skills are also resources: `skill://<name>`) |
 | Setup check | `status` |
 
-The authoring loop the server's instructions teach: look up (`unit`, docs, skills) → write the Cust file → `validate` → `generate` or `generate_diff` and read the output.
+The authoring loop the server's instructions teach: look up (`unit`, `find_examples`, docs, skills) → write the Cust file → `validate` → `generate` or `generate_diff` and read the output. `generate` syntax-checks `.plsql`, `.plsvc`, `.views` and `.storage` files first and stops on errors, because the generator merges PL/SQL without checking it.
 
 ## Requirements
 

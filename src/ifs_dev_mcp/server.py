@@ -9,6 +9,7 @@ Backends:
 
 from __future__ import annotations
 
+import asyncio
 from contextlib import asynccontextmanager
 from pathlib import Path
 
@@ -18,11 +19,13 @@ from . import config
 from .codegen import Codegen
 from .depmap import Depmap
 from .docs import Docs
+from .examples import Examples, ExamplesError
 
 settings = config.load()
 codegen = Codegen(settings)
 depmap = Depmap(settings)
 docs = Docs(settings)
+examples = Examples(settings)
 
 INSTRUCTIONS = f"""\
 Tools for writing IFS Cloud customization (Cust layer) code: .entity, .enumeration, .utility,
@@ -36,7 +39,8 @@ checked against IFS Core code and are kept up to date. Available skills:
 How to work:
 1. Look up before writing. Use `unit`, `find`, `callers`, `trace` to see what exists in
    Core and Cust (Core is never edited; changes go in -Cust files). Use search_docs /
-   read_doc for syntax and patterns.
+   read_doc for syntax and patterns, and `find_examples` to see a construct used in real
+   Cust and Core files (copy the pattern, not proprietary code).
 2. Write or edit the Cust file in the workspace ({settings.cust}).
 3. Run `validate` on it: IFS's own parser, syntax errors with line numbers. (`generate`
    also does this for .plsql/.plsvc/.views/.storage and stops if it finds errors.)
@@ -250,6 +254,41 @@ async def status() -> str:
     except Exception as e:  # noqa: BLE001
         lines.append(f"dependency index: not available ({e})")
     return "\n".join(lines)
+
+
+# ---------------------------------------------------------------------------------------
+# Real examples
+# ---------------------------------------------------------------------------------------
+
+
+@mcp.tool()
+async def find_examples(
+    pattern: str,
+    file_type: str | None = None,
+    scope: str = "both",
+    limit: int = 8,
+    context: int = 3,
+    case_sensitive: bool = False,
+) -> str:
+    """Find real uses of a construct in the Cust workspace first, then in Core.
+
+    `pattern` is a regular expression matched line by line. `file_type` is one of entity,
+    enumeration, utility, plsql, plsvc, views, storage, projection, client, fragment, ins,
+    cdb, upg, ini, or a file-name glob such as '*-Cust.plsql'. `scope` is both, cust or core.
+
+    Returns how many matches and files each scope has, by component, then up to `limit`
+    excerpts (one per file, spread over components) with `context` lines around the first
+    match. If Core uses a pattern, it's valid IFS; the counts show how common it is.
+
+    Model files (.entity, .enumeration, .utility) are XML on disk, so search for the XML
+    element, not the text syntax: for example '<USE_DEFINITION>' or
+    '<DB_IMPLEMENTATION>lookup'. For PL/SQL search for annotations or method names, such as
+    '@Override' with file_type '*-Cust.plsql', or 'PROCEDURE Check_Insert___'.
+    """
+    try:
+        return await asyncio.to_thread(examples.find, pattern, file_type, scope, limit, context, case_sensitive)
+    except ExamplesError as e:
+        return f"find_examples: {e}"
 
 
 # ---------------------------------------------------------------------------------------

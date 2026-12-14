@@ -59,6 +59,7 @@ async def lifespan(_app):
     try:
         yield {}
     finally:
+        await depmap.close()
         await codegen.close()
 
 
@@ -216,9 +217,16 @@ async def findings(
     rule: str | None = None,
     cust_only: bool = False,
     limit: int | None = None,
+    wait: bool = True,
 ) -> str:
-    """Known problems the dependency map's rules found. Filter by part of a file path, unit, or rule."""
-    return await depmap.findings(file, unit, rule, cust_only, limit)
+    """Known problems the dependency map's rules found. Filter by part of a file path, unit, or rule.
+
+    Run it on files you changed: for example CONNECTION_MISSING and DYNAMIC_NOT_GUARDED check
+    calls against deploy.ini. After Cust files change, the index is rebuilt in the background
+    (about 1.5 minutes); with wait=True (the default) this waits for it so the results include
+    your changes. Other dependency tools answer from the previous index meanwhile, with a note.
+    """
+    return await depmap.findings(file, unit, rule, cust_only, limit, wait)
 
 
 @mcp.tool()

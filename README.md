@@ -20,7 +20,7 @@ The agent never deploys. The developer deploys from Developer Studio.
 | Group | Tools |
 |---|---|
 | Code generator | `validate`, `generate`, `generate_diff`, `read_generated`, `compare_with_devstudio` |
-| Dependency map | `unit`, `find`, `callers`, `callees`, `impact`, `trace`, `findings` |
+| Dependency map | `unit`, `find`, `callers`, `callees`, `impact`, `trace`, `findings`. When Cust files change, the index is rebuilt in the background and swapped in; other queries note that they may be stale, and `findings` waits for the rebuild |
 | Real examples | `find_examples`: a construct's uses in the Cust workspace, then Core (skipping components the solution set leaves out), with counts per component and short excerpts |
 | Docs and skills | `search_docs`, `read_doc`, `list_skills`, `read_skill` (skills are also resources: `skill://<name>`) |
 | Setup check | `status` |

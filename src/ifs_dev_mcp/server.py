@@ -1,0 +1,302 @@
+"""ifs-dev-mcp: help an agent write IFS Cloud Cust-layer code.
+
+Backends:
+- IFS's code generator JAR: real IFS syntax diagnostics and the same generated output
+  Developer Studio produces.
+- ifsdep-ai (ifs-dependency-map): how Core and Cust code connect.
+- The documentation vault: notes and the agent skills, which are the authoritative guidance.
+"""
+
+from __future__ import annotations
+
+from contextlib import asynccontextmanager
+from pathlib import Path
+
+from mcp.server.mcpserver import MCPServer
+
+from . import config
+from .codegen import Codegen
+from .depmap import Depmap
+from .docs import Docs
+
+settings = config.load()
+codegen = Codegen(settings)
+depmap = Depmap(settings)
+docs = Docs(settings)
+
+INSTRUCTIONS = f"""\
+Tools for writing IFS Cloud customization (Cust layer) code: .entity, .enumeration, .utility,
+.plsql, .views, .storage, .projection, .plsvc, .client, .fragment and the rest.
+
+Guidance comes from the documentation vault's skills, not from general knowledge of IFS.
+Read the matching skill (read_skill) before writing a file of that kind. The skills were
+checked against IFS Core code and are kept up to date. Available skills:
+{docs.skills_summary()}
+
+How to work:
+1. Look up before writing. Use `unit`, `find`, `callers`, `trace` to see what exists in
+   Core and Cust (Core is never edited; changes go in -Cust files). Use search_docs /
+   read_doc for syntax and patterns.
+2. Write or edit the Cust file in the workspace ({settings.cust}).
+3. Run `validate` on it: IFS's own parser, syntax errors with line numbers.
+4. Run `generate` (or `generate_diff`) on it: the files Developer Studio would produce
+   (.api/.apy/.views/.storage, projection and client metadata). Semantic errors such as an
+   unknown reference appear here as ERROR lines. Read the generated code with
+   `read_generated` to confirm the result is what you meant.
+5. Never deploy to a database. The developer deploys from Developer Studio.
+
+Generation mode: {settings.gen_mode}. {"Output goes to a shadow copy of the workspace, not Developer Studio's build/gen. Use compare_with_devstudio to check it against Developer Studio's output." if settings.gen_mode == "shadow" else "Output goes to the project's real build/gen, like Developer Studio."}
+"""
+
+
+@asynccontextmanager
+async def lifespan(_app):
+    try:
+        yield {}
+    finally:
+        await codegen.close()
+
+
+mcp = MCPServer("ifs-dev-mcp", instructions=INSTRUCTIONS, lifespan=lifespan)
+
+
+def _abs(path: str) -> str:
+    """Accept a path relative to the Cust workspace as well as an absolute one."""
+    p = Path(path)
+    return str(p if p.is_absolute() else Path(settings.cust) / p)
+
+
+# ---------------------------------------------------------------------------------------
+# Code generator
+# ---------------------------------------------------------------------------------------
+
+
+@mcp.tool()
+async def validate(paths: list[str]) -> str:
+    """Check IFS model files with IFS's own parser (the code generator in Developer Studio).
+
+    Works for every IFS file type in the Cust workspace. Returns `path:line:col: severity:
+    message` lines. Only syntax is checked here; run `generate` to catch semantic errors
+    such as references to entities that don't exist. Paths may be absolute or relative to
+    the Cust workspace.
+    """
+    return await codegen.validate([_abs(p) for p in paths])
+
+
+@mcp.tool()
+async def generate(path: str, log_lines: int = 0) -> str:
+    """Run IFS code generation for one model file, exactly as Developer Studio does.
+
+    Returns the generated files (paths relative to the build/gen folder, with sizes) and any
+    ERROR/WARNING lines from the generator. ERROR lines are real problems (for example a
+    referenced model file that can't be found). Set log_lines to also see the tail of the
+    generator log. Read the output with `read_generated`.
+    """
+    return await codegen.generate(_abs(path), log_lines)
+
+
+@mcp.tool()
+async def generate_diff(path: str, context: int = 3, max_lines: int = 600) -> str:
+    """Generate one model file and show a unified diff of what changed in the generated code.
+
+    Use after editing a Cust file to see exactly what the edit does to the generated
+    PL/SQL API, views, storage and metadata.
+    """
+    return await codegen.generate_diff(_abs(path), context, max_lines)
+
+
+@mcp.tool()
+def read_generated(path: str, start_line: int = 1, max_lines: int = 400, grep: str | None = None) -> str:
+    """Read a generated file from build/gen.
+
+    `path` is relative to build/gen (as `generate` lists it) or absolute. Generated files are
+    large; use start_line/max_lines to page, or `grep` (case-insensitive substring) to list
+    only matching lines with their line numbers.
+    """
+    root = settings.gen_root.resolve()
+    p = Path(path)
+    p = (p if p.is_absolute() else root / p).resolve()
+    if not p.is_relative_to(root):
+        return f"Only files under {root} can be read here."
+    if not p.is_file():
+        return f"Not found: {p}"
+    lines = p.read_text(encoding="utf-8", errors="replace").splitlines()
+    if grep:
+        g = grep.lower()
+        hits = [f"{i}: {ln}" for i, ln in enumerate(lines, 1) if g in ln.lower()]
+        return f"{len(hits)} matching line(s) in {p.name} ({len(lines)} lines)\n" + "\n".join(hits[:max_lines])
+    start = max(1, start_line)
+    chunk = lines[start - 1:start - 1 + max_lines]
+    end = start + len(chunk) - 1
+    head = f"{p.name}: lines {start}-{end} of {len(lines)}"
+    return head + "\n" + "\n".join(f"{i}: {ln}" for i, ln in enumerate(chunk, start))
+
+
+@mcp.tool()
+def compare_with_devstudio(path: str | None = None, max_lines: int = 300) -> str:
+    """Shadow mode only: diff the files we generated against Developer Studio's own build/gen.
+
+    Used while validating this tool. Give a model file path to compare only its outputs, or
+    nothing to compare everything generated this session. The 'Built by' header is ignored.
+    """
+    return codegen.compare_with_devstudio(max_lines, _abs(path) if path else None)
+
+
+# ---------------------------------------------------------------------------------------
+# Dependency map (ifsdep-ai)
+# ---------------------------------------------------------------------------------------
+
+_NAME_HELP = (
+    "`name` is `Unit.Object` (`Customer_Order_API.New__`, `CustomerOrderHandling.ReleaseCommand`), "
+    "a unit (`Customer_Order_API`, `ShopOrderHandling`), an object (`New__`) or a table/view "
+    "(`CUSTOMER_ORDER_TAB`). Case doesn't matter; with no exact match it lists names that contain it."
+)
+
+_DESCS = {
+    "find": "Where is X defined, in which layer (Core/Cust), and what overrides it.",
+    "callers": "What links to X: calls, includes, binds, reads. Resolves IFS layering and generated methods.",
+    "callees": "What X links to. callees <Client>.<Command> with depth 3 follows a client command to the database.",
+    "impact": "What changing X would affect.",
+    "unit": "All files of a unit across Core and Cust, and what Cust adds or overrides. Start here.",
+}
+
+
+def _desc(name: str) -> str:
+    return _DESCS[name] + " " + _NAME_HELP
+
+
+@mcp.tool(description=_desc('find'))
+async def find(name: str, limit: int | None = None) -> str:
+    """Where is X defined, in which layer (Core/Cust), and what overrides it."""
+    return await depmap.query("find", name, limit=limit)
+
+
+@mcp.tool(description=_desc('callers'))
+async def callers(name: str, depth: int | None = None, limit: int | None = None) -> str:
+    """What links to X: calls, includes, binds, reads. Resolves IFS layering and generated methods."""
+    return await depmap.query("callers", name, depth, limit)
+
+
+@mcp.tool(description=_desc('callees'))
+async def callees(name: str, depth: int | None = None, limit: int | None = None) -> str:
+    """What X links to. `callees <Client>.<Command> --depth 3` follows a client command to the database."""
+    return await depmap.query("callees", name, depth, limit)
+
+
+@mcp.tool(description=_desc('impact'))
+async def impact(name: str, depth: int | None = None, limit: int | None = None) -> str:
+    """What changing X would affect."""
+    return await depmap.query("impact", name, depth, limit)
+
+
+@mcp.tool(description=_desc('unit'))
+async def unit(name: str, limit: int | None = None) -> str:
+    """All files of a unit across Core and Cust, and what Cust adds or overrides. Start here."""
+    return await depmap.query("unit", name, limit=limit)
+
+
+@mcp.tool()
+async def trace(name: str, limit: int | None = None) -> str:
+    """What a PL/SQL method does, in order and by branch, and where each call goes. `name` is `Package_API.Method`."""
+    return await depmap.query("trace", name, limit=limit)
+
+
+@mcp.tool()
+async def findings(
+    file: str | None = None,
+    unit: str | None = None,
+    rule: str | None = None,
+    cust_only: bool = False,
+    limit: int | None = None,
+) -> str:
+    """Known problems the dependency map's rules found. Filter by part of a file path, unit, or rule."""
+    return await depmap.findings(file, unit, rule, cust_only, limit)
+
+
+@mcp.tool()
+async def status() -> str:
+    """Configuration, code generator version, and whether the dependency index is current."""
+    lines = [
+        f"gen_mode: {settings.gen_mode}",
+        f"Cust workspace: {settings.cust}",
+        f"Core: {settings.core}",
+        f"generator workspace: {settings.gen_workspace}",
+        f"build/gen: {settings.gen_root}",
+        f"java: {settings.java}",
+        f"JAR: {settings.jar}",
+        f"docs: {settings.docs}",
+    ]
+    problems = settings.problems()
+    if problems:
+        lines += ["Problems:"] + [f"  {p}" for p in problems]
+    try:
+        v = await codegen.version()
+        lines.append(f"code generator: version {v['version']}, target {v['target']}")
+        if v["excluded"]:
+            lines.append(
+                f"Core seen by the generator: {v['core']} (solution set {settings.solution_set} "
+                f"leaves out {len(v['excluded'])} components)"
+            )
+        else:
+            lines.append(f"Core seen by the generator: {v['core']} (all components)")
+    except Exception as e:  # noqa: BLE001
+        lines.append(f"code generator: not available ({e})")
+    try:
+        lines += ["dependency index:", await depmap.status()]
+    except Exception as e:  # noqa: BLE001
+        lines.append(f"dependency index: not available ({e})")
+    return "\n".join(lines)
+
+
+# ---------------------------------------------------------------------------------------
+# Docs and skills
+# ---------------------------------------------------------------------------------------
+
+
+@mcp.tool()
+def search_docs(query: str, limit: int = 10) -> str:
+    """Search the IFS developer documentation vault (Marble language, Base Server, patterns).
+
+    Returns note titles, paths, tags and a snippet. Read a note with `read_doc`.
+    """
+    return docs.search(query, limit)
+
+
+@mcp.tool()
+def read_doc(note: str, heading: str | None = None) -> str:
+    """Read a documentation note by title, alias, wikilink or vault path. Give `heading` to read one section."""
+    return docs.read(note, heading)
+
+
+@mcp.tool()
+def list_skills() -> str:
+    """List the agent skills: authoritative, Core-checked guidance for each IFS file type."""
+    return docs.skills_summary()
+
+
+@mcp.tool()
+def read_skill(name: str, file: str | None = None) -> str:
+    """Read a skill's SKILL.md, or one of its other files. Read the matching skill before writing that file type."""
+    return docs.read_skill(name, file)
+
+
+def _register_skill_resources() -> None:
+    def make_reader(n: str):
+        def reader() -> str:
+            return docs.read_skill(n)
+
+        return reader
+
+    for name in docs.skill_dirs():
+        mcp.resource(f"skill://{name}", name=name, mime_type="text/markdown")(make_reader(name))
+
+
+_register_skill_resources()
+
+
+def main() -> None:
+    mcp.run()
+
+
+if __name__ == "__main__":
+    main()

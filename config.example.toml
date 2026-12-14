@@ -1,0 +1,32 @@
+# Copy to %LOCALAPPDATA%\ifs-dev-mcp\config.toml (or point IFS_DEV_MCP_CONFIG at it).
+# Any key can also be set as an environment variable: IFS_DEV_MCP_<KEY>.
+
+# Java 11 or newer. The code generator doesn't run on Java 8.
+java = 'C:\Program Files\Microsoft\jdk-11.0.25.9-hotspot\bin\java.exe'
+# java_opts = ["-Xmx6g"]
+
+# ifs-dev-buildtasks.jar from the IFS Cloud Development Kit VS Code extension.
+# Default: newest one under %LOCALAPPDATA%\ifs-dev-mcp\codegen\*\ or the extension's globalStorage.
+# jar = '...'
+
+# Developer Studio project's workspace folder (Cust layer) and the Core files checkout.
+cust = 'C:\devStudio\MyProject\workspace'
+core = 'C:\devStudio\core-files\25.1.16\checkout'
+
+# The customer's solution set. The generator only sees the Core components it enables,
+# as Developer Studio does; otherwise @DynamicComponentDependency code for components you
+# don't have ends up in the output. Default: <project parent>\customer-baseline\fndbas\solutionset.yaml.
+# "none" generates against the full Core checkout.
+# solution_set = '...'
+
+# "shadow" generates into a mirrored copy (%LOCALAPPDATA%\ifs-dev-mcp\shadow), for checking the tool.
+# "in-place" generates into <project>\build\gen, like Developer Studio.
+gen_mode = "shadow"
+
+# ifs-dependency-map. Defaults: %LOCALAPPDATA%\ifs-dev-mcp\bin\ifsdep-ai.exe and ...\depmap\ifsdep-ai.idx
+# ifsdep_ai = '...'
+# ifsdep_index = '...'
+
+# The documentation vault, or an unzipped "Download as Obsidian vault" folder.
+docs = 'C:\path\to\IFS-Dev-Docs-Vault'
+# docs_exclude = [".obsidian", ".claude", ".git", ".trash", "Projects"]

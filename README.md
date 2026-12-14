@@ -68,8 +68,8 @@ Add the same command to `.vscode/mcp.json` under `"servers"`, with `"type": "std
 
 ## Generation modes
 
-- **`shadow`** (default for now): the workspace is mirrored into `%LOCALAPPDATA%\ifs-dev-mcp\shadow\workspace` (only changed files are copied) and generated there. Developer Studio's `build\gen` is never touched. `compare_with_devstudio` diffs the two outputs. This mode is for checking the tool.
-- **`in-place`**: generates into the project's real `build\gen`, exactly like Developer Studio. This is the intended default once the output has been checked.
+- **`in-place`** (default): generates into the project's real `build\gen`, exactly like Developer Studio, so Developer Studio deploys what the agent generated. Developer Studio marks some generated files read-only; the generator overwrites them and keeps the flag, and new files are left writable. Any output that lands outside `build\gen` is reported as an error.
+- **`shadow`**: the workspace is mirrored into `%LOCALAPPDATA%\ifs-dev-mcp\shadow\workspace` (only changed files are copied) and generated there; Developer Studio's `build\gen` is never touched. `compare_with_devstudio` diffs the two outputs. Use it to check the tool against Developer Studio, or to try changes without touching `build\gen`.
 
 ## Solution set
 

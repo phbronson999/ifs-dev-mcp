@@ -38,7 +38,8 @@ How to work:
    Core and Cust (Core is never edited; changes go in -Cust files). Use search_docs /
    read_doc for syntax and patterns.
 2. Write or edit the Cust file in the workspace ({settings.cust}).
-3. Run `validate` on it: IFS's own parser, syntax errors with line numbers.
+3. Run `validate` on it: IFS's own parser, syntax errors with line numbers. (`generate`
+   also does this for .plsql/.plsvc/.views/.storage and stops if it finds errors.)
 4. Run `generate` (or `generate_diff`) on it: the files Developer Studio would produce
    (.api/.apy/.views/.storage, projection and client metadata). Semantic errors such as an
    unknown reference appear here as ERROR lines. Read the generated code with
@@ -91,6 +92,9 @@ async def generate(path: str, log_lines: int = 0) -> str:
     ERROR/WARNING lines from the generator. ERROR lines are real problems (for example a
     referenced model file that can't be found). Set log_lines to also see the tail of the
     generator log. Read the output with `read_generated`.
+
+    .plsql, .plsvc, .views and .storage files are syntax-checked first, because the generator
+    merges PL/SQL without checking it. If that check finds errors, nothing is generated.
     """
     return await codegen.generate(_abs(path), log_lines)
 

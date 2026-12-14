@@ -15,7 +15,7 @@ from pathlib import Path
 
 from mcp.server.mcpserver import MCPServer
 
-from . import config
+from . import config, prompts
 from .codegen import Codegen
 from .depmap import Depmap
 from .docs import Docs
@@ -52,6 +52,10 @@ How to work:
    unknown reference appear here as ERROR lines. Read the generated code with
    `read_generated` to confirm the result is what you meant.
 5. Never deploy to a database. The developer deploys from Developer Studio.
+
+For common tasks, the server's prompts (add-cust-attribute, new-cust-entity,
+extend-enumeration, override-plsql-method, add-cust-view-columns,
+override-projection-entity, new-client-page) give the steps in order.
 
 Generation mode: {settings.gen_mode}. {"Output goes to a shadow copy of the workspace, not Developer Studio's build/gen. Use compare_with_devstudio to check it against Developer Studio's output." if settings.gen_mode == "shadow" else "Output goes to the project's real build/gen, like Developer Studio."}
 """
@@ -384,6 +388,54 @@ def scaffold_reference(
         return reference_xml(name, to_entity, keys, target_keys, use, delete_behaviour, parent, properties)
     except ScaffoldError as e:
         return f"scaffold_reference: {e}"
+
+
+# ---------------------------------------------------------------------------------------
+# Prompts: step-by-step walkthroughs of common Cust tasks
+# ---------------------------------------------------------------------------------------
+
+
+@mcp.prompt(name="add-cust-attribute", title="Add a Cust attribute to an entity")
+def add_cust_attribute(entity: str, attribute: str, purpose: str, show_in_client: str = "") -> str:
+    """Entity attribute through to the client: entity XML, .cdb, views, projection, client."""
+    show = f"Show it in the client: {show_in_client}" if show_in_client.strip() else ""
+    return prompts.render("add-cust-attribute", entity=entity, attribute=attribute, purpose=purpose, show=show)
+
+
+@mcp.prompt(name="new-cust-entity", title="Create a new Cust entity")
+def new_cust_entity(name: str, component: str, purpose: str) -> str:
+    """New entity with its enumerations, table script and optional business logic."""
+    return prompts.render("new-cust-entity", name=name, component=component.upper(), purpose=purpose)
+
+
+@mcp.prompt(name="extend-enumeration", title="Add values to an enumeration")
+def extend_enumeration(enumeration: str, values: str) -> str:
+    """Add values to a Core or Cust enumeration and update the code that branches on them."""
+    return prompts.render("extend-enumeration", enumeration=enumeration, values=values)
+
+
+@mcp.prompt(name="override-plsql-method", title="Override a PL/SQL method")
+def override_plsql_method(unit: str, method: str, goal: str) -> str:
+    """@Override a Core method in a -Cust.plsql with the exact signature and super()."""
+    return prompts.render("override-plsql-method", unit=unit, method=method, goal=goal)
+
+
+@mcp.prompt(name="add-cust-view-columns", title="Add columns to a Core view")
+def add_cust_view_columns(view: str, columns: str) -> str:
+    """@Override VIEW in a -Cust.views file, listing only the new columns."""
+    return prompts.render("add-cust-view-columns", view=view, columns=columns)
+
+
+@mcp.prompt(name="override-projection-entity", title="Change an entity in a projection")
+def override_projection_entity(projection: str, entity: str, change: str) -> str:
+    """@Override entity in a -Cust.projection: attributes, references, actions."""
+    return prompts.render("override-projection-entity", projection=projection, entity=entity, change=change)
+
+
+@mcp.prompt(name="new-client-page", title="Build a new page")
+def new_client_page(component: str, purpose: str) -> str:
+    """Projection, .plsvc and client for a new page."""
+    return prompts.render("new-client-page", component=component.upper(), purpose=purpose)
 
 
 # ---------------------------------------------------------------------------------------

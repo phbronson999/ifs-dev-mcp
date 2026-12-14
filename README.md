@@ -26,6 +26,8 @@ The agent never deploys. The developer deploys from Developer Studio.
 | Docs and skills | `search_docs`, `read_doc`, `list_skills`, `read_skill` (skills are also resources: `skill://<name>`) |
 | Setup check | `status` |
 
+**Prompts** walk an agent through common Cust tasks step by step, naming the tools and skills to use: `add-cust-attribute`, `new-cust-entity`, `extend-enumeration`, `override-plsql-method`, `add-cust-view-columns`, `override-projection-entity`, `new-client-page`. They live as Markdown templates in `src/ifs_dev_mcp/prompts/`.
+
 The authoring loop the server's instructions teach: look up (`unit`, `find_examples`, docs, skills) → write the Cust file (start from `scaffold_cust_file`) → `validate` → `generate` or `generate_diff` and read the output. `generate` syntax-checks `.plsql`, `.plsvc`, `.views` and `.storage` files first and stops on errors, because the generator merges PL/SQL without checking it.
 
 ## Requirements

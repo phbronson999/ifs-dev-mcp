@@ -28,6 +28,8 @@ from .coreview import core_view
 
 GENERATE_REQUEST = "generateCodeWithSecondaryLocation"
 SEVERITY = {1: "error", 2: "warning", 3: "info", 4: "hint"}
+# generate merges these without checking PL/SQL bodies, so syntax-check them first.
+PRECHECK_SUFFIXES = {".plsql", ".plsvc", ".views", ".storage"}
 SKIP_DIRS = {".git", ".vscode", ".idea", "node_modules"}
 
 
@@ -373,6 +375,47 @@ class Codegen:
 
     # -- validate --
 
+    async def _diagnostics(self, c: LspClient, real: Path, timeout: float) -> list[dict] | None:
+        """Open the file in the LSP server and return its diagnostics (None on timeout)."""
+        uri = to_uri(self.tracker.map_path(real))
+        ev = asyncio.Event()
+        c.diag_events[uri] = ev
+        c.diagnostics.pop(uri, None)
+        await c.notify(
+            "textDocument/didOpen",
+            {
+                "textDocument": {
+                    "uri": uri,
+                    "languageId": real.suffix.lstrip("."),
+                    "version": int(time.time()),
+                    "text": real.read_text(encoding="utf-8", errors="replace"),
+                }
+            },
+        )
+        try:
+            await asyncio.wait_for(ev.wait(), timeout)
+            return c.diagnostics.get(uri, [])
+        except asyncio.TimeoutError:
+            return None
+        finally:
+            c.diag_events.pop(uri, None)
+            # Close again so generation reads the file from disk, not from memory.
+            await c.notify("textDocument/didClose", {"textDocument": {"uri": uri}})
+
+    @staticmethod
+    def _diag_line(real: Path, d: dict) -> str:
+        start = d["range"]["start"]
+        sev = SEVERITY.get(d.get("severity", 1), "error")
+        return f"{real}:{start['line'] + 1}:{start['character'] + 1}: {sev}: {d['message']}"
+
+    async def _precheck(self, real: Path, timeout: float = 60) -> list[str]:
+        """Syntax errors that generation would silently merge (PL/SQL bodies aren't checked by generate)."""
+        if real.suffix.lower() not in PRECHECK_SUFFIXES:
+            return []
+        diags = await self._diagnostics(await self._ensure(), real, timeout)
+        # The parser can report the same error twice.
+        return list(dict.fromkeys(self._diag_line(real, d) for d in diags or [] if d.get("severity", 1) == 1))
+
     async def validate(self, paths: list[str], timeout: float = 60) -> str:
         async with self.lock:
             c = await self._ensure()
@@ -382,39 +425,12 @@ class Codegen:
                 if not real.is_file():
                     lines.append(f"{p}: file not found")
                     continue
-                gen_path = self.tracker.map_path(real)
-                uri = to_uri(gen_path)
-                ev = asyncio.Event()
-                c.diag_events[uri] = ev
-                c.diagnostics.pop(uri, None)
-                await c.notify(
-                    "textDocument/didOpen",
-                    {
-                        "textDocument": {
-                            "uri": uri,
-                            "languageId": real.suffix.lstrip("."),
-                            "version": int(time.time()),
-                            "text": real.read_text(encoding="utf-8", errors="replace"),
-                        }
-                    },
-                )
-                try:
-                    await asyncio.wait_for(ev.wait(), timeout)
-                    diags = c.diagnostics.get(uri, [])
-                except asyncio.TimeoutError:
-                    diags = None
-                finally:
-                    c.diag_events.pop(uri, None)
-                    # Close again so generation reads the file from disk, not from memory.
-                    await c.notify("textDocument/didClose", {"textDocument": {"uri": uri}})
+                diags = await self._diagnostics(c, real, timeout)
                 if diags is None:
                     lines.append(f"{real}: no diagnostics within {timeout:.0f}s (file type may not be checked)")
                 elif not diags:
                     lines.append(f"{real}: no syntax errors")
-                for d in diags or []:
-                    start = d["range"]["start"]
-                    sev = SEVERITY.get(d.get("severity", 1), "error")
-                    lines.append(f"{real}:{start['line'] + 1}:{start['character'] + 1}: {sev}: {d['message']}")
+                lines += list(dict.fromkeys(self._diag_line(real, d) for d in diags or []))
             lines.append(
                 "(Diagnostics cover syntax only. Run generate to catch semantic problems such as "
                 "unknown references.)"
@@ -450,6 +466,12 @@ class Codegen:
         c = await self._ensure()
         gen_path = self.tracker.map_path(real)
         t0 = time.time()
+        syntax = await self._precheck(real)
+        if syntax:
+            return {
+                "files": [], "errors": syntax, "warnings": [], "status": "", "seconds": time.time() - t0,
+                "source": real, "blocked": True,
+            }
         res = await c.request(GENERATE_REQUEST, [to_uri(gen_path), str(self.core)], timeout=timeout)
         secs = time.time() - t0
         res = res or {}
@@ -481,6 +503,15 @@ class Codegen:
 
     def _format(self, r: dict, log_lines: int = 0) -> str:
         root = self.s.gen_root
+        if r.get("blocked"):
+            return "\n".join(
+                [
+                    "Not generated: the syntax check found errors. The generator would merge this code "
+                    "without checking it, so fix these first (lines can point a little past the real mistake, "
+                    "at the end of the method):",
+                    *[f"  {e}" for e in r["errors"]],
+                ]
+            )
         out = [f"Generated {len(r['files'])} file(s) in {r['seconds']:.1f}s into {root} ({self.s.gen_mode} mode)"]
         for f in r["files"]:
             size = f.stat().st_size if f.exists() else 0
@@ -513,6 +544,8 @@ class Codegen:
                     pass
             r = await self._generate(path)
             out = [self._format(r)]
+            if r.get("blocked"):
+                return out[0]
             root = self.s.gen_root
             diff_lines: list[str] = []
             for f in r["files"]:

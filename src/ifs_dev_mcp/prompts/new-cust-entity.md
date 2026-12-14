@@ -1,0 +1,14 @@
+Create a new Cust entity **$name** in component **$component**: $purpose
+
+Work through these steps in order.
+
+1. **Look up.** Check that nothing similar exists: `find $name`, `search_docs` for the business concept. Read the `marble-entity` skill, and the `marble-enumeration` skill if it needs status values.
+2. **Dependencies.** Decide which IFS components it references. The component's `deploy.ini` must list each one in `[Connections]` (STATIC for your own component's hard dependencies). Read the Dynamic Component Dependencies note (`read_doc`).
+3. **Enumerations first.** Any new enumeration it uses: `scaffold_cust_file kind=enumeration name=<Name> component=$component`, add the values, `validate` and `generate`.
+4. **Entity.** `scaffold_cust_file kind=entity name=$name component=$component`. Add the key attribute(s) with `scaffold_attribute` (flags `KMI-L` for a key the user enters, `K----` for one the server sets), then the other attributes, then references with `scaffold_reference`. Add a state machine only if the skill's States section fits the need.
+5. **Check it.** `validate`, then `generate`. Read the generated `.cre` (table, indexes, sequence) and `.api` (`read_generated`).
+6. **Table script.** Cust components don't deploy `.cre` files: the table needs a `.cdb`. Read the `marble-views-storage` skill and copy the whole table block from the `.cre` into `<MMDDYY>_<Description>_<Component>.cdb`.
+7. **Business logic.** Only if needed: `scaffold_cust_file kind=plsql name=$name overrides=[...]` for validations (`Check_Insert___`, `Check_Update___`) or defaults (`Prepare_Insert___`). Read the `marble-plsql` skill. `validate` and `generate`.
+8. **Projection and client,** if users need a screen: follow the `new-client-page` prompt. The projection exposes the entity's attributes, but its references only when declared in an `@Override entity`.
+9. **Findings** on every file you created.
+$rules

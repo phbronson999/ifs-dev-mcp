@@ -19,9 +19,10 @@ core = 'C:\devStudio\core-files\25.1.16\checkout'
 # "none" generates against the full Core checkout.
 # solution_set = '...'
 
-# "shadow" generates into a mirrored copy (%LOCALAPPDATA%\ifs-dev-mcp\shadow), for checking the tool.
-# "in-place" generates into <project>\build\gen, like Developer Studio.
-gen_mode = "shadow"
+# "in-place" (default) generates into <project>\build\gen, like Developer Studio.
+# "shadow" generates into a mirrored copy (%LOCALAPPDATA%\ifs-dev-mcp\shadow) and leaves
+# build\gen alone, for checking the tool against Developer Studio's output.
+gen_mode = "in-place"
 
 # ifs-dependency-map. Defaults: %LOCALAPPDATA%\ifs-dev-mcp\bin\ifsdep-ai.exe and ...\depmap\ifsdep-ai.idx
 # ifsdep_ai = '...'

@@ -30,9 +30,10 @@ class Settings:
     # Developer Studio. Default: <project parent>/customer-baseline/fndbas/solutionset.yaml.
     # Set to "none" to generate against the full Core checkout.
     solution_set: str = ""
-    # "shadow": generate in a mirrored copy of the workspace (for validating the tool).
     # "in-place": generate into the project's real build/gen, like Developer Studio.
-    gen_mode: str = "shadow"
+    # "shadow": generate in a mirrored copy of the workspace, leaving build/gen alone (for
+    # checking the tool's output against Developer Studio's with compare_with_devstudio).
+    gen_mode: str = "in-place"
     shadow_dir: str = str(DATA_DIR / "shadow")
     # ifs-dependency-map
     ifsdep_ai: str = ""

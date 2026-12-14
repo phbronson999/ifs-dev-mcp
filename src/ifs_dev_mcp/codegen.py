@@ -485,6 +485,15 @@ class Codegen:
         warnings = [_strip_task(ln) for ln in status.splitlines() if re.search(r"\bWARN(ING)?\s*:", ln)]
         if not errors and status.startswith("Failure"):
             errors = [status.splitlines()[0]]
+        # The generator writes next to the real folder of the file it generates. Anything
+        # outside build/gen means the workspace isn't laid out as expected: report it loudly.
+        root = os.path.normcase(os.path.realpath(self.s.gen_root))
+        stray = [f for f in files if not os.path.normcase(os.path.realpath(f)).startswith(root)]
+        if stray:
+            errors.append(
+                f"the generator wrote outside {self.s.gen_root} (check these files): "
+                + ", ".join(str(f) for f in stray[:5])
+            )
         if self.tracker.target is not None:  # show the agent its own workspace paths
             shadow_ws, real_ws = str(self.tracker.target), str(self.tracker.source)
             errors = [e.replace(shadow_ws, real_ws) for e in errors]

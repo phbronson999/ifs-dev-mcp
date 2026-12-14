@@ -62,3 +62,34 @@ async def test_precheck_passes_valid_plsql(gen):
     f.write_text(PLSQL.format(end_if="   END IF;"), "utf-8")
     async with g.lock:
         assert await g._precheck(f) == []
+
+
+async def test_in_place_overwrites_read_only_outputs(tmp_path):
+    """Developer Studio marks generated files read-only; in-place generation must still work."""
+    import os
+    import stat
+
+    from ifs_dev_mcp.scaffold import Scaffold
+
+    ws = tmp_path / "workspace"
+    ws.mkdir()
+    s = dataclasses.replace(S, cust=str(ws), gen_mode="in-place")
+    sc = Scaffold(s)
+    r = await sc.file("entity", "CustomerOrder")
+    sc.write(r["path"], r["text"])
+    g = Codegen(s)
+    try:
+        assert "Errors:" not in await g.generate(str(r["path"]))
+        files = [p for p in (tmp_path / "build" / "gen").rglob("*") if p.is_file()]
+        assert files
+        for p in files:
+            os.chmod(p, stat.S_IREAD)
+        before = {p: p.stat().st_mtime_ns for p in files}
+        out = await g.generate(str(r["path"]))
+        assert "Errors:" not in out and "Generated 0" not in out, out
+        assert all(p.stat().st_mtime_ns != before[p] for p in files)
+    finally:
+        await g.close()
+        for p in (tmp_path / "build").rglob("*"):
+            if p.is_file():
+                os.chmod(p, stat.S_IWRITE | stat.S_IREAD)  # let pytest clean up

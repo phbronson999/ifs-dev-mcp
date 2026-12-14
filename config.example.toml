@@ -22,7 +22,8 @@ core = 'C:\devStudio\core-files\25.1.16\checkout'
 # "in-place" (default) generates into <project>\build\gen, like Developer Studio.
 # "shadow" generates into a mirrored copy (%LOCALAPPDATA%\ifs-dev-mcp\shadow) and leaves
 # build\gen alone, for checking the tool against Developer Studio's output.
-gen_mode = "in-place"
+# Start with "shadow" until you've checked the agent's output (see the README).
+gen_mode = "shadow"
 
 # ifs-dependency-map. Defaults: %LOCALAPPDATA%\ifs-dev-mcp\bin\ifsdep-ai.exe and ...\depmap\ifsdep-ai.idx
 # ifsdep_ai = '...'

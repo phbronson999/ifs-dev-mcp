@@ -20,12 +20,14 @@ from .codegen import Codegen
 from .depmap import Depmap
 from .docs import Docs
 from .examples import Examples, ExamplesError
+from .scaffold import Scaffold, ScaffoldError, attribute_xml, reference_xml
 
 settings = config.load()
 codegen = Codegen(settings)
 depmap = Depmap(settings)
 docs = Docs(settings)
 examples = Examples(settings)
+scaffold = Scaffold(settings)
 
 INSTRUCTIONS = f"""\
 Tools for writing IFS Cloud customization (Cust layer) code: .entity, .enumeration, .utility,
@@ -41,7 +43,8 @@ How to work:
    Core and Cust (Core is never edited; changes go in -Cust files). Use search_docs /
    read_doc for syntax and patterns, and `find_examples` to see a construct used in real
    Cust and Core files (copy the pattern, not proprietary code).
-2. Write or edit the Cust file in the workspace ({settings.cust}).
+2. Write or edit the Cust file in the workspace ({settings.cust}). Start new files from
+   `scaffold_cust_file`, and model XML from `scaffold_attribute` / `scaffold_reference`.
 3. Run `validate` on it: IFS's own parser, syntax errors with line numbers. (`generate`
    also does this for .plsql/.plsvc/.views/.storage and stops if it finds errors.)
 4. Run `generate` (or `generate_diff`) on it: the files Developer Studio would produce
@@ -262,6 +265,125 @@ async def status() -> str:
     except Exception as e:  # noqa: BLE001
         lines.append(f"dependency index: not available ({e})")
     return "\n".join(lines)
+
+
+# ---------------------------------------------------------------------------------------
+# Scaffolding
+# ---------------------------------------------------------------------------------------
+
+
+@mcp.tool()
+async def scaffold_cust_file(
+    kind: str,
+    name: str,
+    component: str | None = None,
+    overrides: list[str] | None = None,
+    projection: str | None = None,
+    write: bool = False,
+) -> str:
+    """Start a Cust file correctly: the right path, header, layer, sections and XML shape.
+
+    `kind`: entity, enumeration, utility, plsql, plsvc, views, storage, projection or client.
+    `name`: the unit (CustomerOrder, CExampleThing), without -Cust. If Core has a unit of that
+    name, the file extends it (component comes from Core); otherwise give `component` for a
+    new Cust unit. For plsql, `overrides` lists methods to override (e.g. Check_Insert___,
+    Insert___): each stub copies the exact signature from the layer below (Core source, or
+    IFS's generated base, which may take a few seconds to produce the first time) with
+    @Override and super(...), placed in the right section. `projection` names the projection
+    of a new client. With write=True the file is written to the Cust workspace (CRLF, no
+    BOM) if it doesn't exist yet; otherwise the content is returned for you to write.
+    Always validate and generate the result.
+    """
+    try:
+        r = await scaffold.file(kind, name, component, overrides, projection)
+        comp_text = ""
+        if r["companion"]:
+            cpath, ctext = r["companion"]
+            if write:
+                await asyncio.to_thread(scaffold.write, cpath, ctext)
+                comp_text = f"\n\nWrote {cpath}:\n{ctext}"
+            else:
+                comp_text = f"\n\nAlso write {cpath}:\n{ctext}"
+        if write and not r["exists"]:
+            await asyncio.to_thread(scaffold.write, r["path"], r["text"])
+            head = f"Wrote {r['path']}"
+        else:
+            head = f"File: {r['path']}" + (" (exists)" if r["exists"] else " (not written; write it there)")
+    except ScaffoldError as e:
+        return f"scaffold_cust_file: {e}"
+    ext = f"Extends Core {r['extends']}" if r["extends"] else "New Cust unit"
+    notes = "\n".join(f"- {n}" for n in r["notes"])
+    return f"{head}\n{ext}\n{notes}\n\n{r['text']}{comp_text}"
+
+
+@mcp.tool()
+def scaffold_attribute(
+    name: str,
+    datatype: str,
+    flags: str = "A-IU-",
+    length: int | None = None,
+    precision: int | None = None,
+    format: str | None = None,
+    enumeration: str | None = None,
+    boolean_values: list[str] | None = None,
+    derived: bool = False,
+    public: bool = True,
+    properties: dict[str, str] | None = None,
+) -> str:
+    """One <ATTRIBUTE> element for an .entity file, with every element in the order the
+    generator expects. Paste it inside <ATTRIBUTES>.
+
+    `flags` is the text syntax's control-flag string: K/P/A (key, parent key, attribute),
+    M (mandatory), I (user may give it on insert), U (updatable) or N (fill in once), L (in
+    the LOV), '-' for no. Examples: KMI-L (key), AMIUL, A-IUL, A-IN-, A---- (server sets it).
+    `datatype`: TEXT (needs length), NUMBER, DATE, TIMESTAMP, ENUMERATION or LOOKUP (need
+    enumeration), BOOLEAN (needs boolean_values [true, false]), INTEGER, LONG_TEXT, ...
+    `derived` for a value brought in by a reference (USE_DEFINITION) or computed in SQL
+    (properties {"DB_SQL_IMPLEMENTATION": "..."}). `properties` are code generation
+    properties in UPPER_SNAKE, e.g. {"LABEL_TEXT": "Delivery Note"}.
+    """
+    try:
+        bv = tuple(boolean_values) if boolean_values else None
+        if bv and len(bv) != 2:
+            return "scaffold_attribute: boolean_values needs [true value, false value]"
+        return attribute_xml(name, datatype, flags, length, precision, format, enumeration, bv, derived, public, properties)
+    except ScaffoldError as e:
+        return f"scaffold_attribute: {e}"
+
+
+@mcp.tool()
+def scaffold_reference(
+    name: str,
+    to_entity: str,
+    keys: list[str],
+    target_keys: list[str] | None = None,
+    use_columns: list[str] | None = None,
+    use_aliases: list[str] | None = None,
+    delete_behaviour: str | None = None,
+    parent: bool = False,
+    properties: dict[str, str] | None = None,
+) -> str:
+    """One <ASSOCIATION> element (a reference) for an .entity file. Paste it inside
+    <ASSOCIATIONS>.
+
+    `name` ends in Ref. `keys` are this entity's attributes, in the target entity's key order;
+    give `target_keys` only when the target's key names differ (writes DB_REFERENCE_KEYS).
+    `use_columns` brings in target attributes (USE_DEFINITION); `use_aliases` renames them,
+    one per column (empty string for no alias). Each brought-in value needs a derived
+    attribute with that name. `delete_behaviour`: NOCHECK, CASCADE, CUSTOM, CUSTOMLIST, or omit
+    for restricted. `properties`, e.g. {"DYNAMIC_COMPONENT_REFERENCE": "EXAMPLE"} when the
+    target is in an optional component.
+    """
+    try:
+        use = None
+        if use_columns:
+            aliases = use_aliases or [""] * len(use_columns)
+            if len(aliases) != len(use_columns):
+                return "scaffold_reference: use_aliases needs one entry per use_columns entry"
+            use = [(c, a or None) for c, a in zip(use_columns, aliases)]
+        return reference_xml(name, to_entity, keys, target_keys, use, delete_behaviour, parent, properties)
+    except ScaffoldError as e:
+        return f"scaffold_reference: {e}"
 
 
 # ---------------------------------------------------------------------------------------

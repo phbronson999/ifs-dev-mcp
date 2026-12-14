@@ -21,11 +21,12 @@ The agent never deploys. The developer deploys from Developer Studio.
 |---|---|
 | Code generator | `validate`, `generate`, `generate_diff`, `read_generated`, `compare_with_devstudio` |
 | Dependency map | `unit`, `find`, `callers`, `callees`, `impact`, `trace`, `findings`. When Cust files change, the index is rebuilt in the background and swapped in; other queries note that they may be stale, and `findings` waits for the rebuild |
+| Scaffolding | `scaffold_cust_file` (entity, enumeration, utility, plsql, plsvc, views, storage, projection, client: path, header, sections; `-Cust` extensions of Core units or new Cust units; plsql `@Override` stubs with the exact signature from Core or IFS's generated base; the `-Cust` model file the generator needs alongside Cust source; `write=True` writes new files with CRLF), `scaffold_attribute` and `scaffold_reference` (model XML in the generator's element order, from the text syntax's flags) |
 | Real examples | `find_examples`: a construct's uses in the Cust workspace, then Core (skipping components the solution set leaves out), with counts per component and short excerpts |
 | Docs and skills | `search_docs`, `read_doc`, `list_skills`, `read_skill` (skills are also resources: `skill://<name>`) |
 | Setup check | `status` |
 
-The authoring loop the server's instructions teach: look up (`unit`, `find_examples`, docs, skills) → write the Cust file → `validate` → `generate` or `generate_diff` and read the output. `generate` syntax-checks `.plsql`, `.plsvc`, `.views` and `.storage` files first and stops on errors, because the generator merges PL/SQL without checking it.
+The authoring loop the server's instructions teach: look up (`unit`, `find_examples`, docs, skills) → write the Cust file (start from `scaffold_cust_file`) → `validate` → `generate` or `generate_diff` and read the output. `generate` syntax-checks `.plsql`, `.plsvc`, `.views` and `.storage` files first and stops on errors, because the generator merges PL/SQL without checking it.
 
 ## Requirements
 
@@ -84,3 +85,7 @@ The JAR runs as a language server (`java -jar ifs-dev-buildtasks.jar -lsp`), the
 ```
 
 Tests that need Java, the JAR, the index or a workspace are skipped when those aren't configured.
+
+## Reference generation
+
+Override stubs for methods that only exist in generated code (for example `Check_Insert___` on an entity whose Core `.plsql` doesn't override it) need IFS's generated `-Base.plsql`. The generator writes its output into `build/gen` next to the real folder of the file it generates, so generating a Core file directly would write next to the Core checkout. Instead, the unit's Core files are copied into `%LOCALAPPDATA%\ifs-dev-mcp\reference\workspace` and generated there; the server refuses the result if any output lands outside that folder.

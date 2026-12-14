@@ -1,0 +1,571 @@
+"""Correct starting files and XML snippets for Cust changes.
+
+The templates follow the vault's skills (marble-entity, marble-enumeration, marble-utility,
+marble-plsql, marble-views-storage, marble-projection, marble-client), which were checked by
+generating real files. Tests generate every scaffold to keep them honest.
+
+Override stubs copy the exact signature from the layer below: the Cust workspace's own file
+(if the method is already overridden there), Core's .plsql, or the generated -Base.plsql. Methods
+that exist only in generated code need a reference generation: the unit's Core files are copied
+into a private reference workspace and generated there, because the generator writes its output
+next to the real folder of the file it generates (never generate a Core file in place).
+"""
+
+from __future__ import annotations
+
+import asyncio
+import datetime as dt
+import os
+import re
+import shutil
+from dataclasses import dataclass
+from pathlib import Path
+from xml.sax.saxutils import escape
+
+from .codegen import GENERATE_REQUEST, LspClient, from_uri, to_uri
+from .config import DATA_DIR, Settings
+from .coreview import core_view
+
+MODEL_KINDS = ("entity", "enumeration", "utility", "projection", "client", "fragment")
+SOURCE_KINDS = ("plsql", "plsvc", "views", "storage")
+KINDS = ("entity", "enumeration", "utility", "plsql", "plsvc", "views", "storage", "projection", "client")
+NS = {
+    "entity": "urn:ifsworld-com:schemas:entity_entity",
+    "enumeration": "urn:ifsworld-com:schemas:enumeration_enumeration",
+    "utility": "urn:ifsworld-com:schemas:utility_utility",
+}
+XSI = 'xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"'
+EMPTY_CGP = ["<CODE_GENERATION_PROPERTIES>", "   <CODE_GENERATION_PROPERTIES>", "   </CODE_GENERATION_PROPERTIES>", "</CODE_GENERATION_PROPERTIES>"]
+PLSQL_SECTIONS = [
+    "PUBLIC DECLARATIONS",
+    "PRIVATE DECLARATIONS",
+    "LU SPECIFIC IMPLEMENTATION METHODS",
+    "LU SPECIFIC PRIVATE METHODS",
+    "LU SPECIFIC PROTECTED METHODS",
+    "LU SPECIFIC PUBLIC METHODS",
+    "LU CUST NEW METHODS",
+]
+PROJECTION_SECTIONS = [
+    "FRAGMENTS", "MAIN ENTRY POINTS", "ENTITY DETAILS", "ENUMERATIONS", "QUERIES", "ACTIONS",
+    "FUNCTIONS", "STRUCTURES", "VIRTUALS", "SUMMARIES", "SINGLETONS",
+]
+CLIENT_SECTIONS = [
+    "FRAGMENTS", "NAVIGATOR ENTRIES", "MAIN PAGES", "COMMANDS", "SELECTORS", "GROUPS", "LISTS",
+    "DIALOGS", "SINGLETONS", "CHARTS", "CALENDERS", "SHEETS", "STATE INDICATORS", "TREES", "PLUGINS",
+    "IMAGE VIEWERS",
+]
+DATATYPES = ("TEXT", "NUMBER", "DATE", "TIMESTAMP", "TIME", "ENUMERATION", "LOOKUP", "BOOLEAN",
+             "INTEGER", "LONG_TEXT", "BINARY", "ALPHA", "IDENTITY")
+
+
+class ScaffoldError(Exception):
+    pass
+
+
+def _x(v: str) -> str:
+    return escape(str(v), {'"': "&quot;", "'": "&apos;"})
+
+
+def _snake(name: str) -> str:
+    """CustomerOrder -> customer_order (IFS splits at every capital)."""
+    return re.sub(r"(?<!^)(?=[A-Z])", "_", name).lower()
+
+
+def _divider(title: str, width: int = 77) -> str:
+    """Developer Studio's centered section divider, e.g. '---- MAIN PAGES ----' (77 wide)."""
+    inner = f" {title} "
+    left = (width - len(inner)) // 2
+    return "-" * left + inner + "-" * (width - len(inner) - left)
+
+
+def _plsql_marker(title: str) -> str:
+    """'-------------------- LU CUST NEW METHODS ----...' as in the IFS template (77 wide)."""
+    head = "-" * 20 + f" {title} "
+    return head + "-" * max(1, 77 - len(head))
+
+
+def _history_header(unit_line: str, component: str) -> list[str]:
+    today = dt.date.today().strftime("%y%m%d")
+    return [
+        "-" * 77,
+        "--",
+        f"--  {unit_line}",
+        f"--  Component:    {component}",
+        "--",
+        "--  IFS Developer Studio Template Version 3.0",
+        "--",
+        "--  Date    Sign    History",
+        "--  ------  ------  ---------------------------------------------------------",
+        f"--  {today}  SIGN    <describe the change>",
+        "-" * 77,
+    ]
+
+
+# --------------------------------------------------------------------------------------
+# XML snippets
+# --------------------------------------------------------------------------------------
+
+
+def parse_flags(flags: str) -> dict[str, int]:
+    """Attribute control flags (e.g. 'A-IUL', 'KMI-L') -> IS_* values, per the marble-entity skill."""
+    f = flags.strip().upper()
+    if not re.fullmatch(r"[KPA][M-][I-][UN-][L-]", f):
+        raise ScaffoldError(
+            f"flags {flags!r} must be five characters: K/P/A, M/-, I/-, U/N/-, L/- (for example A-IUL, KMI-L, A-IN-)"
+        )
+    return {
+        "IS_PRIMARY_KEY": int(f[0] in "KP"),
+        "IS_PARENT_KEY": int(f[0] == "P"),
+        "IS_MANDATORY": int(f[1] == "M"),
+        "IS_SERVER_GENERATED": int(f[2] == "-"),
+        "IS_UPDATE_ALLOWED": int(f[3] in "UN"),
+        "IS_UPDATE_ALLOWED_IF_NULL": int(f[3] == "N"),
+        "IS_DEFAULT_LOV": int(f[4] == "L"),
+    }
+
+
+def _cgp(props: dict[str, str], indent: str) -> list[str]:
+    if not props:
+        return []
+    out = [f"{indent}<CODE_GENERATION_PROPERTIES>", f"{indent}   <CODE_GENERATION_PROPERTIES>"]
+    for k in sorted(props):  # alphabetical inside the inner block
+        out.append(f"{indent}      <{k}>{_x(props[k])}</{k}>")
+    out += [f"{indent}   </CODE_GENERATION_PROPERTIES>", f"{indent}</CODE_GENERATION_PROPERTIES>"]
+    return out
+
+
+def attribute_xml(
+    name: str,
+    datatype: str,
+    flags: str = "A-IU-",
+    length: int | None = None,
+    precision: int | None = None,
+    format: str | None = None,
+    enumeration: str | None = None,
+    boolean_values: tuple[str, str] | None = None,
+    derived: bool = False,
+    public: bool = True,
+    properties: dict[str, str] | None = None,
+    indent: str = "      ",
+) -> str:
+    """One <ATTRIBUTE> block, elements in the order the generator expects."""
+    dtype = datatype.strip().upper()
+    if dtype not in DATATYPES:
+        raise ScaffoldError(f"datatype {datatype!r} must be one of {', '.join(DATATYPES)} (not STRING/VARCHAR2/CLOB)")
+    if dtype in ("TEXT", "ALPHA") and not length:
+        raise ScaffoldError(f"{dtype} needs a length")
+    if dtype in ("ENUMERATION", "LOOKUP") and not enumeration:
+        raise ScaffoldError(f"{dtype} needs enumeration (the enumeration or lookup entity name)")
+    if dtype == "BOOLEAN" and not boolean_values:
+        raise ScaffoldError("BOOLEAN needs boolean_values, e.g. ['Yes', 'No']")
+    isf = parse_flags(flags)
+    i2 = indent + "   "
+    out = [f"{indent}<ATTRIBUTE>", *_cgp(properties or {}, i2), f"{i2}<NAME>{_x(name)}</NAME>"]
+    order = ["IS_PRIMARY_KEY", "IS_PARENT_KEY", "IS_PUBLIC", "IS_MANDATORY", "IS_SERVER_GENERATED",
+             "IS_UPDATE_ALLOWED", "IS_UPDATE_ALLOWED_IF_NULL", "IS_DEFAULT_LOV", "IS_QUERYABLE", "IS_DERIVED"]
+    vals = {**isf, "IS_PUBLIC": int(public), "IS_QUERYABLE": 1, "IS_DERIVED": int(derived)}
+    out += [f"{i2}<{k}>{vals[k]}</{k}>" for k in order]
+    out.append(f"{i2}<DATATYPE>{dtype}</DATATYPE>")
+    if length:
+        out.append(f"{i2}<LENGTH>{int(length)}</LENGTH>")
+    if precision is not None:
+        out.append(f"{i2}<PRECISION>{int(precision)}</PRECISION>")
+    if format:
+        out.append(f"{i2}<FORMAT>{_x(format.upper())}</FORMAT>")
+    if enumeration:
+        out.append(f"{i2}<ENUMERATION_NAME>{_x(enumeration)}</ENUMERATION_NAME>")
+    if boolean_values:
+        t, f = boolean_values
+        out += [f"{i2}<BOOLEAN_TRUE_VALUE>{_x(t)}</BOOLEAN_TRUE_VALUE>", f"{i2}<BOOLEAN_FALSE_VALUE>{_x(f)}</BOOLEAN_FALSE_VALUE>"]
+    out.append(f"{indent}</ATTRIBUTE>")
+    return "\n".join(out)
+
+
+def reference_xml(
+    name: str,
+    to_entity: str,
+    keys: list[str],
+    target_keys: list[str] | None = None,
+    use: list[tuple[str, str | None]] | None = None,
+    delete_behaviour: str | None = None,
+    parent: bool = False,
+    properties: dict[str, str] | None = None,
+    indent: str = "      ",
+) -> str:
+    """One <ASSOCIATION> block (a reference). `keys` are this entity's attributes, in the
+    target's key order; `target_keys` only when the target's key names differ. `use` brings in
+    target attributes as (column, alias) pairs; each needs a matching derived attribute."""
+    if not keys:
+        raise ScaffoldError("a reference needs at least one key attribute")
+    if target_keys and len(target_keys) != len(keys):
+        raise ScaffoldError("target_keys must have one entry per key")
+    if delete_behaviour and delete_behaviour.upper() not in ("NOCHECK", "CASCADE", "CUSTOM", "CUSTOMLIST"):
+        raise ScaffoldError("delete_behaviour must be NOCHECK, CASCADE, CUSTOM or CUSTOMLIST (omit for restricted)")
+    i2, i3, i4 = indent + "   ", indent + "      ", indent + "         "
+    out = [f"{indent}<ASSOCIATION>", *_cgp(properties or {}, i2), f"{i2}<NAME>{_x(name)}</NAME>",
+           f"{i2}<IS_PARENT>{int(parent)}</IS_PARENT>", f"{i2}<IS_VIEW_REFERENCE>0</IS_VIEW_REFERENCE>"]
+    if delete_behaviour:
+        out.append(f"{i2}<DELETE_BEHAVIOUR>{delete_behaviour.upper()}</DELETE_BEHAVIOUR>")
+    out.append(f"{i2}<TO_ENTITY>{_x(to_entity)}</TO_ENTITY>")
+    out.append(f"{i2}<ATTRIBUTES>")
+    for k in keys:
+        out += [f"{i3}<ASSOCIATION_ATTRIBUTE>", f"{i4}<NAME>{_x(k)}</NAME>", f"{i3}</ASSOCIATION_ATTRIBUTE>"]
+    out.append(f"{i2}</ATTRIBUTES>")
+    if target_keys and any(a != b for a, b in zip(keys, target_keys)):
+        pairs = ",".join(f"{a}->{b}" for a, b in zip(keys, target_keys))
+        out += [f"{i2}<DB_REFERENCE_KEYS>", f"{i3}<DB_REFERENCE_KEY>",
+                f"{i4}<KEYS_LIST>{_x(chr(34) + pairs + chr(34))}</KEYS_LIST>", f"{i3}</DB_REFERENCE_KEY>",
+                f"{i2}</DB_REFERENCE_KEYS>"]
+    if use:
+        out.append(f"{i2}<USE_DEFINITIONS>")
+        for col, alias in use:
+            out += [f"{i3}<USE_DEFINITION>", f"{i4}<COLUMN_NAME>{_x(col)}</COLUMN_NAME>"]
+            if alias:
+                out.append(f"{i4}<COLUMN_ALIAS>{_x(alias)}</COLUMN_ALIAS>")
+            out.append(f"{i3}</USE_DEFINITION>")
+        out.append(f"{i2}</USE_DEFINITIONS>")
+    out.append(f"{indent}</ASSOCIATION>")
+    return "\n".join(out)
+
+
+# --------------------------------------------------------------------------------------
+# PL/SQL signatures
+# --------------------------------------------------------------------------------------
+
+
+@dataclass
+class Method:
+    name: str
+    signature: str  # 'PROCEDURE X (\n   a_ IN ... )' or 'FUNCTION X (...) RETURN T', without IS
+    params: list[str]
+    is_function: bool
+    section: str | None  # template section it sits in, if the file has markers
+    line: int
+
+
+_METHOD = re.compile(r"^(PROCEDURE|FUNCTION)\s+([A-Za-z0-9_]+)\b", re.I | re.M)
+
+
+def _split_params(text: str) -> list[str]:
+    depth, cur, out = 0, "", []
+    for ch in text:
+        if ch == "(":
+            depth += 1
+        elif ch == ")":
+            depth -= 1
+        if ch == "," and depth == 0:
+            out.append(cur)
+            cur = ""
+        else:
+            cur += ch
+    if cur.strip():
+        out.append(cur)
+    return [p.strip().split()[0] for p in out if p.strip()]
+
+
+def find_methods(text: str, name: str) -> list[Method]:
+    """Declarations (with bodies) of `name` in PL/SQL source."""
+    lines = text.splitlines()
+    marks = [(i, m.group(1)) for i, ln in enumerate(lines) if (m := re.match(r"^-{20} (.+?) -+\s*$", ln))]
+    out = []
+    for m in _METHOD.finditer(text):
+        if m.group(2).lower() != name.lower():
+            continue
+        start = text.count("\n", 0, m.start())
+        sig_lines = []
+        for ln in lines[start:start + 80]:
+            if re.match(r"^\s*(IS|AS)\b", ln, re.I):
+                break
+            stripped = re.sub(r"\s+(IS|AS)\s*$", "", ln, flags=re.I)
+            sig_lines.append(stripped.rstrip())
+            if stripped != ln:  # 'RETURN x IS' on one line
+                break
+            if ln.rstrip().endswith(";"):  # a spec, not a body
+                sig_lines = []
+                break
+        if not sig_lines:
+            continue
+        sig = "\n".join(sig_lines)
+        inner = sig[sig.find("(") + 1: sig.rfind(")")] if "(" in sig.split("RETURN")[0] else ""
+        section = next((t for i, t in reversed(marks) if i < start), None)
+        out.append(Method(m.group(2), sig, _split_params(inner), m.group(1).upper() == "FUNCTION", section, start + 1))
+    return out
+
+
+def section_for(name: str) -> str:
+    if name.endswith("___"):
+        return "LU SPECIFIC IMPLEMENTATION METHODS"
+    if name.endswith("__"):
+        return "LU SPECIFIC PRIVATE METHODS"
+    if name.endswith("_"):
+        return "LU SPECIFIC PROTECTED METHODS"
+    return "LU SPECIFIC PUBLIC METHODS"
+
+
+def override_stub(m: Method) -> str:
+    call = f"super({', '.join(m.params)})"
+    body = f"   RETURN {call};" if m.is_function else f"   {call};"
+    return "\n".join(["@Override", m.signature, "IS", "BEGIN", body, f"END {m.name};"])
+
+
+# --------------------------------------------------------------------------------------
+# Scaffold
+# --------------------------------------------------------------------------------------
+
+
+class Scaffold:
+    def __init__(self, settings: Settings):
+        self.s = settings
+        self._core_models: dict[str, Path] | None = None
+        self.ref_root = DATA_DIR / "reference"
+        self.ref_lock = asyncio.Lock()
+
+    # -- lookups --
+
+    def _models(self) -> dict[str, Path]:
+        """'customerorder.entity' -> Core model file. Core is read-only, so cached."""
+        if self._core_models is None:
+            out: dict[str, Path] = {}
+            core = Path(self.s.core) if self.s.core else None
+            if core and core.is_dir():
+                for comp in core.iterdir():
+                    mdir = comp / "model" / comp.name
+                    if mdir.is_dir():
+                        for f in mdir.iterdir():
+                            if f.suffix.lstrip(".") in MODEL_KINDS:
+                                out[f.name.lower()] = f
+            self._core_models = out
+        return self._core_models
+
+    def core_model(self, name: str, kind: str) -> Path | None:
+        return self._models().get(f"{name}.{kind}".lower())
+
+    def _component_of(self, model: Path) -> str:
+        return model.parent.name.upper()
+
+    def _cust_path(self, comp: str, name: str, ext: str) -> Path:
+        c = comp.lower()
+        if ext in SOURCE_KINDS:
+            return Path(self.s.cust) / c / "source" / c / "database" / f"{name}-Cust.{ext}"
+        return Path(self.s.cust) / c / "model" / c / f"{name}-Cust.{ext}"
+
+    def _resolve(self, kind: str, name: str, component: str | None) -> tuple[str, Path | None, str]:
+        """(component, Core model the file extends or None, model kind)."""
+        model_kind = {"plsql": None, "views": "entity", "storage": "entity", "plsvc": "projection"}.get(kind, kind)
+        core = None
+        if model_kind:
+            core = self.core_model(name, model_kind)
+        else:  # .plsql belongs to an entity or a utility
+            for mk in ("entity", "utility"):
+                core = self.core_model(name, mk)
+                if core:
+                    model_kind = mk
+                    break
+        if core:
+            comp = self._component_of(core)
+            if component and component.upper() != comp:
+                raise ScaffoldError(f"{name} is a Core {model_kind} in {comp}, not {component.upper()}")
+            return comp, core, model_kind or "entity"
+        if not component:
+            raise ScaffoldError(
+                f"no Core {model_kind or 'entity/utility'} named {name}: for a new Cust unit, give component"
+            )
+        if kind == "plsql":  # new Cust entity or utility: look in the workspace
+            for mk in ("entity", "utility"):
+                if self._cust_path(component, name, mk).is_file():
+                    model_kind = mk
+                    break
+        return component.upper(), None, model_kind or "entity"
+
+    # -- reference generation (signatures of generated methods) --
+
+    async def _reference_base(self, core_model: Path, name: str) -> Path:
+        """Generate the Core unit in a private workspace and return its -Base.plsql."""
+        comp = core_model.parent.name
+        ws = self.ref_root / "workspace"
+        gen = self.ref_root / "build" / "gen" / "db" / comp / "database" / comp / f"{name}-Base.plsql"
+        core_root = Path(self.s.core)
+        srcs = [core_model] + [
+            core_root / comp / "source" / comp / "database" / f"{name}.{e}" for e in ("plsql", "views", "storage")
+        ]
+        srcs = [p for p in srcs if p.is_file()]
+        if gen.is_file() and gen.stat().st_mtime >= max(p.stat().st_mtime for p in srcs):
+            return gen
+        async with self.ref_lock:
+            for p in srcs:
+                dest = ws / p.relative_to(core_root)
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(p, dest)
+            ss = self.s.solution_set
+            core = core_view(core_root, Path(ss))[0] if ss and ss.lower() != "none" else core_root
+            client = LspClient(self.s, ws, core)
+            await client.start()
+            try:
+                res = await client.request(GENERATE_REQUEST, [to_uri(ws / core_model.relative_to(core_root)), str(core)], timeout=900)
+            finally:
+                await client.stop()
+        files = [from_uri(f) if f.startswith("file:") else Path(f) for f in (res or {}).get("generatedFiles") or []]
+        root = os.path.normcase(os.path.realpath(self.ref_root))
+        stray = [f for f in files if not os.path.normcase(os.path.realpath(f)).startswith(root)]
+        if stray:
+            raise ScaffoldError(
+                "reference generation wrote outside its own folder (nothing was removed): "
+                + ", ".join(str(f) for f in stray[:5])
+            )
+        if not gen.is_file():
+            raise ScaffoldError(f"reference generation of {name} produced no -Base.plsql: {str(res)[:300]}")
+        return gen
+
+    async def signature(self, name: str, method: str, comp: str, core_model: Path | None, model_kind: str) -> tuple[Method | None, str]:
+        """Find `method` in the layers below Cust. Returns (method, where)."""
+        core_root = Path(self.s.core)
+        sources = []
+        if core_model:
+            sources.append((core_root / comp.lower() / "source" / comp.lower() / "database" / f"{name}.plsql", "Core"))
+        for path, where in sources:
+            if path.is_file():
+                ms = find_methods(path.read_text("utf-8", errors="replace"), method)
+                if ms:
+                    return ms[0], f"{where} {path}:{ms[0].line}"
+        if core_model and model_kind == "entity":
+            base = await self._reference_base(core_model, name)
+            ms = find_methods(base.read_text("utf-8", errors="replace"), method)
+            if ms:
+                return ms[0], f"generated {base.name}:{ms[0].line}"
+        return None, ""
+
+    # -- files --
+
+    async def file(self, kind: str, name: str, component: str | None = None, overrides: list[str] | None = None,
+                   projection: str | None = None) -> dict:
+        kind = kind.lower().strip(".")
+        if kind not in KINDS:
+            raise ScaffoldError(f"kind must be one of {', '.join(KINDS)}")
+        if name.endswith("-Cust"):
+            name = name[:-5]
+        comp, core, model_kind = self._resolve(kind, name, component)
+        path = self._cust_path(comp, name, kind)
+        notes: list[str] = []
+        if kind == "entity":
+            text = self._entity(name, comp, extends=bool(core))
+            notes.append("Add ATTRIBUTES/ASSOCIATIONS with scaffold_attribute / scaffold_reference."
+                         + (" List only what you add." if core else " A new entity needs a key attribute (flags K...)."))
+        elif kind == "enumeration":
+            text = self._enumeration(name, comp)
+            notes.append("Add VALUES: each <VALUE> needs only <NAME>; db and client values default from it.")
+        elif kind == "utility":
+            text = self._utility(name, comp)
+        elif kind == "plsql":
+            text, more = await self._plsql(name, comp, core, model_kind, overrides or [], path)
+            notes += more
+        elif kind == "plsvc":
+            text = "\n".join([*_history_header(f"Logical unit: {name}", comp), "", "layer Cust;", "", ""])
+            notes.append("Implement projection actions/functions as <Name_In_Words>___ (see the marble-plsql skill).")
+        elif kind in ("views", "storage"):
+            secs = (["COMMON COLUMN DEFINITIONS", "PUBLIC VIEW DEFINITIONS", "PRIVATE VIEW DEFINITIONS"]
+                    if kind == "views" else ["TABLE DEFINITIONS", "OTHER DEFINITIONS"])
+            body = []
+            for s in secs:
+                body += [_plsql_marker(s), ""]
+            text = "\n".join([*_history_header(f"Logical unit: {name}", comp), "", "layer Cust;", "", *body])
+        elif kind == "projection":
+            text = self._marble("projection", name, comp, core, PROJECTION_SECTIONS, None)
+        else:  # client
+            text = self._marble("client", name, comp, core, CLIENT_SECTIONS, projection)
+        exists = path.is_file()
+        if exists:
+            notes.insert(0, f"{path} already exists: edit it instead of writing this file.")
+        companion = None
+        if kind in SOURCE_KINDS:
+            # The generator only takes Cust source whose unit has a -Cust model file in the
+            # workspace (true of every -Cust.plsql in a real 25R1 workspace).
+            mk = "projection" if kind == "plsvc" else model_kind
+            cpath = self._cust_path(comp, name, mk)
+            if not cpath.is_file():
+                if mk == "projection":
+                    ctext = self._marble("projection", name, comp, core, PROJECTION_SECTIONS, None)
+                elif core is None:  # a new Cust unit: its model file comes first
+                    ctext = None
+                elif mk == "utility":
+                    ctext = self._utility(name, comp)
+                else:
+                    ctext = self._entity(name, comp, extends=True)
+                if ctext:
+                    companion = (cpath, ctext)
+                    notes.insert(0, f"The generator also needs {cpath.name} in the workspace: write it too (shown below).")
+                else:
+                    notes.insert(0, f"Create {cpath.name} first (scaffold_cust_file kind={mk}): the generator needs it.")
+        return {"path": path, "text": text, "exists": exists, "notes": notes, "extends": core, "companion": companion}
+
+    def _xml_root(self, kind: str, body: list[str]) -> str:
+        root = kind.upper()
+        return "\n".join(['<?xml version="1.0" encoding="UTF-8"?>', f'<{root} {XSI} xmlns="{NS[kind]}">', *body, f"</{root}>"])
+
+    def _utility(self, name: str, comp: str) -> str:
+        return self._xml_root("utility", [f"   <NAME>{_x(name)}</NAME>", f"   <COMPONENT>{comp}</COMPONENT>", "   <LAYER>Cust</LAYER>"])
+
+    def _entity(self, name: str, comp: str, extends: bool) -> str:
+        head = [f"   <NAME>{_x(name)}</NAME>", f"   <COMPONENT>{comp}</COMPONENT>", "   <LAYER>Cust</LAYER>"]
+        if extends:
+            return self._xml_root("entity", head)
+        cgp = ["   " + ln for ln in EMPTY_CGP]
+        diagrams = ["   <DIAGRAMS>", "      <DIAGRAM>", "         <NAME>State Machine</NAME>",
+                    "         <DIAGRAM_TYPE>STATE_MACHINE</DIAGRAM_TYPE>", "      </DIAGRAM>", "   </DIAGRAMS>"]
+        return self._xml_root("entity", [*cgp, *diagrams, *head])
+
+    def _enumeration(self, name: str, comp: str) -> str:
+        cgp = ["   " + ln for ln in EMPTY_CGP]
+        return self._xml_root("enumeration", [*cgp, f"   <NAME>{_x(name)}</NAME>", f"   <COMPONENT>{comp}</COMPONENT>",
+                                              "   <LAYER>Cust</LAYER>", "   <VALUES>", "   </VALUES>"])
+
+    async def _plsql(self, name: str, comp: str, core: Path | None, model_kind: str, overrides: list[str],
+                     path: Path) -> tuple[str, list[str]]:
+        notes: list[str] = []
+        stubs: dict[str, list[str]] = {}
+        existing = path.read_text("utf-8", errors="replace") if path.is_file() else ""
+        for meth in overrides:
+            already = find_methods(existing, meth) if existing else []
+            if already:
+                notes.append(f"{meth} is already in {path.name} (line {already[0].line}): change it there.")
+                continue
+            m, where = await self.signature(name, meth, comp, core, model_kind)
+            if not m:
+                notes.append(f"{meth}: not found in Core or the generated base of {name}; check the name.")
+                continue
+            sec = m.section if m.section in PLSQL_SECTIONS[2:6] else section_for(m.name)
+            stubs.setdefault(sec, []).append(override_stub(m))
+            notes.append(f"{meth}: signature copied from {where}.")
+        body = []
+        for sec in PLSQL_SECTIONS:
+            body += [_plsql_marker(sec), ""]
+            for stub in stubs.get(sec, []):
+                body += [stub, "", ""]
+            body.append("")
+        text = "\n".join([*_history_header(f"Logical unit: {name}", comp), "", "layer Cust;", "", *body]).rstrip() + "\n"
+        if existing and stubs:
+            notes.insert(0, "The file exists: paste only the @Override stubs into the matching sections.")
+        return text, notes
+
+    def _marble(self, kind: str, name: str, comp: str, core: Path | None, sections: list[str], projection: str | None) -> str:
+        desc = "Put some useful description here ..."
+        if core:
+            m = re.search(r'^description\s+"(.*)";', core.read_text("utf-8", errors="replace"), re.M)
+            if m:
+                desc = m.group(1)
+        head = [f"{kind} {name};", f"component {comp};", "layer Cust;"]
+        if kind == "client" and not core:
+            head.append(f"projection {projection or name + 'Handling'};")
+        head.append(f'description "{desc}";')
+        if kind == "projection" and not core:
+            head.append("category Users;")
+        body = []
+        for s in sections:
+            body += [_divider(s), "", ""]
+        return "\n".join([*head, "", "", *body]).rstrip() + "\n"
+
+    def write(self, path: Path, text: str) -> None:
+        """Write a new Cust file the way Developer Studio does: UTF-8, no BOM, CRLF."""
+        if path.exists():
+            raise ScaffoldError(f"{path} already exists; not overwritten")
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(text.replace("\r\n", "\n").replace("\n", "\r\n").encode("utf-8"))

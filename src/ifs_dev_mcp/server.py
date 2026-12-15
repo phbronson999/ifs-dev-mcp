@@ -17,7 +17,7 @@ from mcp.server.mcpserver import MCPServer
 
 from . import config, prompts
 from .codegen import Codegen
-from .depmap import Depmap
+from .depmap import Depmap, DepmapError
 from .docs import Docs
 from .examples import Examples, ExamplesError
 from .scaffold import Scaffold, ScaffoldError, attribute_xml, reference_xml
@@ -109,8 +109,12 @@ async def generate(path: str, log_lines: int = 0) -> str:
     merges PL/SQL without checking it. If that check finds errors, nothing is generated.
     A -Cust source file also needs its -Cust model file in the workspace; if it's missing,
     nothing is generated and the reply names the file (with its text for a Core unit).
+    For .plsql and .plsvc files that fail to generate, the reply also lists every
+    @Override/@Overtake the dependency map finds no base method for, because the generator
+    itself stops at the first one.
     """
-    return await _missing_model(_abs(path)) or await codegen.generate(_abs(path), log_lines)
+    p = _abs(path)
+    return await _missing_model(p) or await _with_override_check(p, codegen.generate(p, log_lines))
 
 
 @mcp.tool()
@@ -120,7 +124,27 @@ async def generate_diff(path: str, context: int = 3, max_lines: int = 600) -> st
     Use after editing a Cust file to see exactly what the edit does to the generated
     PL/SQL API, views, storage and metadata.
     """
-    return await _missing_model(_abs(path)) or await codegen.generate_diff(_abs(path), context, max_lines)
+    p = _abs(path)
+    return await _missing_model(p) or await _with_override_check(p, codegen.generate_diff(p, context, max_lines))
+
+
+async def _with_override_check(path: str, generation) -> str:
+    """Run generation, and for PL/SQL the dependency map's OVERRIDE_NO_BASE check at the same
+    time. The check never blocks generation. Its report is shown only when generation fails:
+    the generator stops at the first bad override, and if it succeeds, the dependency map
+    missed a base."""
+    if Path(path).suffix.lower() not in (".plsql", ".plsvc"):
+        return await generation
+
+    async def check() -> str:
+        try:
+            return await depmap.bad_overrides(path)
+        except (DepmapError, OSError):  # no dependency map configured: the generator still checks
+            return ""
+
+    report, out = await asyncio.gather(check(), generation)
+    clean = out.startswith("Generated ") and not out.startswith("Generated 0 ") and "\nErrors:" not in out
+    return f"{report}\n\n{out}" if report and not clean else out
 
 
 async def _missing_model(path: str) -> str | None:

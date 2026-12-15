@@ -16,7 +16,7 @@ from pathlib import Path
 from mcp.server.mcpserver import MCPServer
 
 from . import config, prompts
-from .codegen import Codegen
+from .codegen import Codegen, version_report
 from .depmap import Depmap, DepmapError
 from .docs import Docs
 from .examples import Examples, ExamplesError
@@ -280,7 +280,8 @@ async def findings(
 
 @mcp.tool()
 async def status() -> str:
-    """Configuration, code generator version, and whether the dependency index is current."""
+    """Configuration, the IFS extension and code generator versions (with a warning when they
+    aren't the tested ones), and whether the dependency index is current."""
     lines = [
         f"gen_mode: {settings.gen_mode}",
         f"Cust workspace: {settings.cust}",
@@ -294,6 +295,7 @@ async def status() -> str:
     problems = settings.problems()
     if problems:
         lines += ["Problems:"] + [f"  {p}" for p in problems]
+    lines += version_report(settings.jar)
     try:
         v = await codegen.version()
         lines.append(f"code generator: version {v['version']}, target {v['target']}")

@@ -21,7 +21,7 @@ The agent never deploys. The developer reviews the changes and deploys from Deve
 |---|---|---|---|
 | 1 | Python 3.11+ (3.13 tested) | Runs the server | [python.org](https://www.python.org/downloads/) or `winget install Python.Python.3.13`. Use the `py` launcher if an older Python is first on your `PATH` |
 | 2 | Java 11+ | Runs IFS's code generator (it doesn't run on Java 8) | For example [Microsoft Build of OpenJDK 11](https://learn.microsoft.com/java/openjdk/download). If Java 8 comes first on your `PATH`, set `java` in the config |
-| 3 | IFS Cloud Development Kit (VS Code extension) | Downloads IFS's code generator, `ifs-dev-buildtasks.jar` | VS Code Marketplace: **IFS Cloud Development Kit** (`ifs.ifsclouddevelopmentkit`, 0.0.11 tested). The JAR is under the IFS Development License: use your own install, never commit or share it |
+| 3 | IFS Cloud Development Kit (VS Code extension) | Downloads IFS's code generator, `ifs-dev-buildtasks.jar` | VS Code Marketplace: **IFS Cloud Development Kit** (`ifs.ifsclouddevelopmentkit`, 0.0.11 tested; `status` warns when the installed extension or generator differs). The JAR is under the IFS Development License: use your own install, never commit or share it |
 | 4 | A Developer Studio project | The Cust workspace the agent edits | Your project's `workspace` folder, next to its `build\gen` |
 | 5 | The Core files checkout | The layer below Cust: what the agent reads, extends and generates against | The `core-files\<version>\checkout` folder Developer Studio uses for the project |
 | 6 | The solution set | So generation sees only the Core components you have, as Developer Studio does | `customer-baseline\fndbas\solutionset.yaml` in the project's parent folder (found automatically) |

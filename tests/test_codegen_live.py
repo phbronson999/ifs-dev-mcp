@@ -93,3 +93,21 @@ async def test_in_place_overwrites_read_only_outputs(tmp_path):
         for p in (tmp_path / "build").rglob("*"):
             if p.is_file():
                 os.chmod(p, stat.S_IWRITE | stat.S_IREAD)  # let pytest clean up
+
+
+async def test_generate_request_still_has_the_tested_shape(gen):
+    """The generate request is private to IFS's extension: fail loudly if it changes."""
+    from ifs_dev_mcp.codegen import GENERATE_REQUEST, to_uri
+    from ifs_dev_mcp.scaffold import Scaffold
+
+    g, f = gen
+    sc = Scaffold(g.s)
+    r = await sc.file("utility", "CExampleUtil", component="APPSRV")
+    sc.write(r["path"], r["text"])
+    async with g.lock:
+        c = await g._ensure()
+        res = await c.request(GENERATE_REQUEST, [to_uri(g.tracker.map_path(r["path"])), str(g.core)], timeout=900)
+    assert isinstance(res, dict), res
+    assert isinstance(res.get("status"), str), res
+    files = res.get("generatedFiles")
+    assert isinstance(files, list) and files and all(isinstance(x, str) for x in files), res

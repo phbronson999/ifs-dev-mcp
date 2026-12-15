@@ -25,7 +25,7 @@ The agent never deploys. The developer reviews the changes and deploys from Deve
 | 4 | A Developer Studio project | The Cust workspace the agent edits | Your project's `workspace` folder, next to its `build\gen` |
 | 5 | The Core files checkout | The layer below Cust: what the agent reads, extends and generates against | The `core-files\<version>\checkout` folder Developer Studio uses for the project |
 | 6 | The solution set | So generation sees only the Core components you have, as Developer Studio does | `customer-baseline\fndbas\solutionset.yaml` in the project's parent folder (found automatically) |
-| 7 | `ifsdep-ai.exe` | The dependency map | `ifsdep-ai.exe` from the latest [ifs-dependency-map release](https://github.com/phbronson999/ifs-dependency-map/releases) (v0.5.1 tested) |
+| 7 | `ifsdep-ai.exe` | The dependency map | `ifsdep-ai.exe` from the latest [ifs-dependency-map release](https://github.com/phbronson999/ifs-dependency-map/releases) (v0.5.2 tested) |
 | 8 | The docs vault | Notes and skills | Internal: clone the IFS-Tech-Docs vault repo; it has every skill. Public: **Download as Obsidian vault** on the [docs site](https://phbronson999.github.io/ifs-dev-docs) |
 | 9 | An MCP client | Runs the agent | [Claude Code](https://claude.com/claude-code) (recommended) or VS Code with GitHub Copilot |
 
@@ -59,7 +59,7 @@ mkdir %LOCALAPPDATA%\ifs-dev-mcp\depmap
 %LOCALAPPDATA%\ifs-dev-mcp\bin\ifsdep-ai.exe init --core <Core checkout> --cust <project workspace> --workspace %LOCALAPPDATA%\ifs-dev-mcp\depmap
 ```
 
-It takes about a minute and a half on a full Core. You only do this once: the server rebuilds the index in the background whenever Cust files change.
+It takes about half a minute on a full Core. You only do this once: the server rebuilds the index in the background whenever Cust files change.
 
 ### 4. Get the docs vault
 

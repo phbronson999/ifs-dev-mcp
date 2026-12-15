@@ -15,6 +15,7 @@ jobs:
   clean-windows:
     # windows-2022 runs Windows containers; Server Core's tag has to match the host.
     runs-on: windows-2022
+    timeout-minutes: 40
     defaults:
       run:
         shell: pwsh
@@ -49,6 +50,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "ifs-dev-mcp.exe --status failed (exit $LASTEXITCODE)" }
 
       - name: The exe works as an MCP server there
+        timeout-minutes: 10
         run: |
           $src = "${{ github.workspace }}"
           docker run --rm -v "${src}:C:\src" mcr.microsoft.com/windows/servercore:ltsc2022 powershell -NoProfile -ExecutionPolicy Bypass -File C:\src\packaging\smoke.ps1 -Exe C:\src\dist\ifs-dev-mcp.exe

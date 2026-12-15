@@ -2,8 +2,10 @@
 # initialize, the tool and prompt lists, one rendered prompt (so the bundled prompt files
 # are found) and the status tool. Needs only Windows PowerShell, no Python.
 #   powershell -File packaging\smoke.ps1 -Exe dist\ifs-dev-mcp.exe
-param([Parameter(Mandatory = $true)][string]$Exe)
+param([Parameter(Mandatory = $true)][string]$Exe, [int]$TimeoutSeconds = 120)
 $ErrorActionPreference = "Stop"
+
+function Say($text) { [Console]::Out.WriteLine($text); [Console]::Out.Flush() }
 
 $psi = New-Object System.Diagnostics.ProcessStartInfo
 $psi.FileName = (Resolve-Path $Exe).Path
@@ -24,10 +26,19 @@ function Send($msg) {
     $p.StandardInput.BaseStream.Flush()
 }
 
+# Stops the server and fails with what it wrote to stderr.
+function Fail($why) {
+    if (-not $p.HasExited) { $p.Kill() }
+    [void]$p.WaitForExit(10000)
+    throw "$why`nserver stderr:`n$($stderr.Result)"
+}
+
 function Receive($id) {
     while ($true) {
-        $line = $p.StandardOutput.ReadLine()
-        if ($null -eq $line) { throw "the server closed its output: $($stderr.Result)" }
+        $read = $p.StandardOutput.ReadLineAsync()
+        if (-not $read.Wait($TimeoutSeconds * 1000)) { Fail "no answer to request $id within $TimeoutSeconds s" }
+        $line = $read.Result
+        if ($null -eq $line) { Fail "the server closed its output" }
         $m = $line | ConvertFrom-Json
         if ($m.id -eq $id) {
             if ($m.error) { throw "request $id failed: $($m.error.message)" }
@@ -36,36 +47,37 @@ function Receive($id) {
     }
 }
 
+Say "started $($psi.FileName) (pid $($p.Id))"
 Send @{ jsonrpc = "2.0"; id = 1; method = "initialize"; params = @{
         protocolVersion = "2025-06-18"; capabilities = @{}; clientInfo = @{ name = "smoke"; version = "0" } } }
 $init = Receive 1
-"server: $($init.serverInfo.name) $($init.serverInfo.version)"
+Say "server: $($init.serverInfo.name) $($init.serverInfo.version)"
 Send @{ jsonrpc = "2.0"; method = "notifications/initialized" }
 
 Send @{ jsonrpc = "2.0"; id = 2; method = "tools/list" }
 $tools = (Receive 2).tools
-"tools: $($tools.Count)"
+Say "tools: $($tools.Count)"
 if ($tools.Count -lt 10) { throw "expected the server's tools, got $($tools.Count)" }
 
 Send @{ jsonrpc = "2.0"; id = 3; method = "prompts/list" }
 $prompts = (Receive 3).prompts
-"prompts: $(($prompts | ForEach-Object { $_.name }) -join ', ')"
+Say "prompts: $(($prompts | ForEach-Object { $_.name }) -join ', ')"
 if ($prompts.Count -lt 1) { throw "no prompts: the prompt files weren't bundled" }
 
 Send @{ jsonrpc = "2.0"; id = 4; method = "prompts/get"; params = @{
         name = "extend-enumeration"; arguments = @{ enumeration = "ExampleType"; values = "Extra" } } }
 $text = (Receive 4).messages[0].content.text
 if (-not $text -or $text.Length -lt 200) { throw "the extend-enumeration prompt didn't render" }
-"prompt: $($text.Length) characters"
+Say "prompt: $($text.Length) characters"
 
 Send @{ jsonrpc = "2.0"; id = 5; method = "tools/call"; params = @{ name = "status"; arguments = @{} } }
 $status = (Receive 5).content[0].text
 if ($status -notmatch "^ifs-dev-mcp ") { throw "unexpected status: $status" }
-"status:"
-$status -split "`n" | Select-Object -First 3 | ForEach-Object { "  $_" }
+Say "status:"
+$status -split "`n" | Select-Object -First 3 | ForEach-Object { Say "  $_" }
 
 $p.StandardInput.BaseStream.Close()
 if (-not $p.WaitForExit(60000)) { $p.Kill(); throw "the server didn't exit after stdin closed" }
-"exit: $($p.ExitCode)"
+Say "exit: $($p.ExitCode)"
 if ($p.ExitCode -ne 0) { throw "the server exited with $($p.ExitCode): $($stderr.Result)" }
-"OK"
+Say "OK"

@@ -25,7 +25,7 @@ The agent never deploys. The developer reviews the changes and deploys from Deve
 | 4 | A Developer Studio project | The Cust workspace the agent edits | Your project's `workspace` folder, next to its `build\gen` |
 | 5 | The Core files checkout | The layer below Cust: what the agent reads, extends and generates against | The `core-files\<version>\checkout` folder Developer Studio uses for the project |
 | 6 | The solution set | So generation sees only the Core components you have, as Developer Studio does | `customer-baseline\fndbas\solutionset.yaml` in the project's parent folder (found automatically) |
-| 7 | `ifsdep-ai.exe` | The dependency map | `ifsdep-ai.exe` from the latest [ifs-dependency-map release](https://github.com/phbronson999/ifs-dependency-map/releases) (v0.5.3 tested) |
+| 7 | `ifsdep-ai.exe` | The dependency map | `ifsdep-ai.exe` from the latest [ifs-dependency-map release](https://github.com/phbronson999/ifs-dependency-map/releases) (v0.5.4 or later; v0.5.4 tested) |
 | 8 | The docs vault | Notes and skills | Internal: clone the IFS-Tech-Docs vault repo; it has every skill. Public: **Download as Obsidian vault** on the [docs site](https://phbronson999.github.io/ifs-dev-docs) |
 | 9 | An MCP client | Runs the agent | [Claude Code](https://claude.com/claude-code) (recommended) or VS Code with GitHub Copilot |
 
@@ -59,7 +59,7 @@ mkdir %LOCALAPPDATA%\ifs-dev-mcp\depmap
 %LOCALAPPDATA%\ifs-dev-mcp\bin\ifsdep-ai.exe init --core <Core checkout> --cust <project workspace> --workspace %LOCALAPPDATA%\ifs-dev-mcp\depmap
 ```
 
-It takes about half a minute on a full Core. You only do this once: the server rebuilds the index in the background whenever Cust files change.
+It takes about 17 seconds on a full 25R1 Core plus Cust, and also saves Core's files already read (`ifsdep-ai.core`, about 80 MB). You only do this once, and again after a Core update: whenever Cust files change, the server rebuilds the index in the background with `ifsdep-ai update`, which takes Core from that file (about 9 seconds).
 
 ### 4. Get the docs vault
 
@@ -150,7 +150,7 @@ Override stubs for methods that only exist in generated code (for example `Check
 |---|---|
 | `config.toml` | Your settings |
 | `codegen\<version>\` | The generator JAR, when it doesn't come from the VS Code extension (optional) |
-| `bin\ifsdep-ai.exe`, `depmap\ifsdep-ai.idx` | The dependency map and its index (`depmap\rebuild\` while rebuilding) |
+| `bin\ifsdep-ai.exe`, `depmap\ifsdep-ai.idx`, `depmap\ifsdep-ai.core` | The dependency map, its index, and Core's files already read |
 | `core-view\` | Junctions to the Core components the solution set enables |
 | `shadow\` | Shadow mode's workspace copy and its `build\gen` |
 | `reference\` | Core units copied and generated for override signatures |

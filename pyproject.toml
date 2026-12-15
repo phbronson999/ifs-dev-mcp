@@ -8,6 +8,7 @@ dependencies = ["mcp>=2.3,<3"]
 
 [project.optional-dependencies]
 test = ["pytest>=8", "pytest-asyncio>=0.24"]
+build = ["pyinstaller>=6"]
 
 [project.scripts]
 ifs-dev-mcp = "ifs_dev_mcp.server:main"

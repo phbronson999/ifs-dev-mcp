@@ -1,0 +1,55 @@
+# Checks that ifs-dev-mcp.exe runs on a Windows with no Python: a Windows Server Core
+# container. The exe is built the way it's released, then started there as an MCP client
+# would start it. Python is looked for there too and must be missing, which proves the
+# container really has none.
+name: ifs-dev-mcp on a clean Windows
+
+on:
+  push:
+    tags: ["v*"]
+  pull_request:
+    paths: ["packaging/**", "pyproject.toml", ".github/workflows/clean-windows.yml"]
+  workflow_dispatch:
+
+jobs:
+  clean-windows:
+    # windows-2022 runs Windows containers; Server Core's tag has to match the host.
+    runs-on: windows-2022
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+
+      - name: Build ifs-dev-mcp.exe (as released)
+        run: |
+          python -m pip install -e ".[build]"
+          pyinstaller packaging\ifs-dev-mcp.spec --noconfirm
+
+      - name: Pull Windows Server Core
+        run: docker pull mcr.microsoft.com/windows/servercore:ltsc2022
+
+      - name: Control - the container has no Python
+        run: |
+          $src = "${{ github.workspace }}"
+          docker run --rm -v "${src}:C:\src" mcr.microsoft.com/windows/servercore:ltsc2022 powershell -NoProfile -Command "if (Get-Command python, py, python3 -ErrorAction SilentlyContinue) { exit 1 } else { exit 0 }"
+          if ($LASTEXITCODE -ne 0) { throw "the container has Python, so the checks below prove nothing" }
+          "no Python in the container"
+
+      - name: The exe answers --version and --status there
+        run: |
+          $src = "${{ github.workspace }}"
+          docker run --rm -v "${src}:C:\src" mcr.microsoft.com/windows/servercore:ltsc2022 C:\src\dist\ifs-dev-mcp.exe --version
+          if ($LASTEXITCODE -ne 0) { throw "ifs-dev-mcp.exe --version failed (exit $LASTEXITCODE)" }
+          docker run --rm -v "${src}:C:\src" mcr.microsoft.com/windows/servercore:ltsc2022 C:\src\dist\ifs-dev-mcp.exe --status
+          if ($LASTEXITCODE -ne 0) { throw "ifs-dev-mcp.exe --status failed (exit $LASTEXITCODE)" }
+
+      - name: The exe works as an MCP server there
+        run: |
+          $src = "${{ github.workspace }}"
+          docker run --rm -v "${src}:C:\src" mcr.microsoft.com/windows/servercore:ltsc2022 powershell -NoProfile -ExecutionPolicy Bypass -File C:\src\packaging\smoke.ps1 -Exe C:\src\dist\ifs-dev-mcp.exe
+          if ($LASTEXITCODE -ne 0) { throw "the MCP check failed (exit $LASTEXITCODE)" }

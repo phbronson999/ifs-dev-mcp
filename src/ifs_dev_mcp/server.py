@@ -10,12 +10,13 @@ Backends:
 from __future__ import annotations
 
 import asyncio
+import sys
 from contextlib import asynccontextmanager
 from pathlib import Path
 
 from mcp.server.mcpserver import MCPServer
 
-from . import config, prompts
+from . import __version__, config, prompts
 from .codegen import Codegen, version_report
 from .depmap import Depmap, DepmapError
 from .docs import Docs
@@ -70,7 +71,7 @@ async def lifespan(_app):
         await codegen.close()
 
 
-mcp = MCPServer("ifs-dev-mcp", instructions=INSTRUCTIONS, lifespan=lifespan)
+mcp = MCPServer("ifs-dev-mcp", version=__version__, instructions=INSTRUCTIONS, lifespan=lifespan)
 
 
 def _abs(path: str) -> str:
@@ -285,6 +286,7 @@ async def status() -> str:
     """Configuration, the IFS extension and code generator versions (with a warning when they
     aren't the tested ones), and whether the dependency index is current."""
     lines = [
+        f"ifs-dev-mcp {__version__}",
         f"gen_mode: {settings.gen_mode}",
         f"Cust workspace: {settings.cust}",
         f"Core: {settings.core}",
@@ -594,8 +596,35 @@ def _register_skill_resources() -> None:
 _register_skill_resources()
 
 
+USAGE = """\
+usage:
+  ifs-dev-mcp             run the MCP server on stdin/stdout (what an MCP client starts)
+  ifs-dev-mcp --status    print the configuration and what's missing, then exit
+  ifs-dev-mcp --version   print the version
+"""
+
+
+async def _print_status() -> None:
+    try:
+        print(await status())
+    finally:
+        await depmap.close()
+        await codegen.close()
+
+
 def main() -> None:
-    mcp.run()
+    args = sys.argv[1:]
+    if args in (["--version"], ["-V"]):
+        print(f"ifs-dev-mcp {__version__}")
+    elif args == ["--status"]:
+        asyncio.run(_print_status())
+    elif args in (["--help"], ["-h"]):
+        print(USAGE, end="")
+    elif args:
+        print(f"unknown arguments: {' '.join(args)}\n{USAGE}", end="", file=sys.stderr)
+        sys.exit(2)
+    else:
+        mcp.run()
 
 
 if __name__ == "__main__":

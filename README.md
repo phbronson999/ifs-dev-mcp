@@ -19,7 +19,7 @@ The agent never deploys. The developer reviews the changes and deploys from Deve
 
 | | What | Why | Where to get it |
 |---|---|---|---|
-| 1 | Python 3.11+ (3.13 tested) | Runs the server | [python.org](https://www.python.org/downloads/) or `winget install Python.Python.3.13`. Use the `py` launcher if an older Python is first on your `PATH` |
+| 1 | `ifs-dev-mcp.exe` | The server. It has its own Python: nothing else to install for it | `ifs-dev-mcp.exe` and `config.example.toml` from the latest [ifs-dev-mcp release](https://github.com/phbronson999/ifs-dev-mcp/releases) |
 | 2 | Java 11+ | Runs IFS's code generator (it doesn't run on Java 8) | For example [Microsoft Build of OpenJDK 11](https://learn.microsoft.com/java/openjdk/download). If Java 8 comes first on your `PATH`, set `java` in the config |
 | 3 | IFS Cloud Development Kit (VS Code extension) | Downloads IFS's code generator, `ifs-dev-buildtasks.jar` | VS Code Marketplace: **IFS Cloud Development Kit** (`ifs.ifsclouddevelopmentkit`, 0.0.11 tested; `status` warns when the installed extension or generator differs). The JAR is under the IFS Development License: use your own install, never commit or share it |
 | 4 | A Developer Studio project | The Cust workspace the agent edits | Your project's `workspace` folder, next to its `build\gen` |
@@ -37,12 +37,16 @@ Do the steps in order. Everything the server keeps for itself goes in `%LOCALAPP
 
 ### 1. Install the server
 
+Download `ifs-dev-mcp.exe` and `config.example.toml` from the latest [release](https://github.com/phbronson999/ifs-dev-mcp/releases) and put the exe in `%LOCALAPPDATA%\ifs-dev-mcp\bin\`:
+
 ```
-git clone https://github.com/phbronson999/ifs-dev-mcp.git
-cd ifs-dev-mcp
-py -3.13 -m venv .venv
-.venv\Scripts\pip install -e .
+mkdir %LOCALAPPDATA%\ifs-dev-mcp\bin
+move ifs-dev-mcp.exe %LOCALAPPDATA%\ifs-dev-mcp\bin\
 ```
+
+The exe isn't signed, so SmartScreen may warn the first time it runs. It takes a few seconds to start (about 7 on a typical machine; longer the first time, while antivirus scans it). An MCP client starts it once per session.
+
+To run it from a clone with your own Python instead, see [Run from source](#run-from-source).
 
 ### 2. Get the code generator
 
@@ -67,7 +71,7 @@ Clone the vault repo (internal), or use **Download as Obsidian vault** on the [d
 
 ### 5. Write the config
 
-Copy [config.example.toml](config.example.toml) to `%LOCALAPPDATA%\ifs-dev-mcp\config.toml` and set at least `java`, `cust`, `core` and `docs`. Any setting can also be an environment variable, `IFS_DEV_MCP_<KEY>` (for example `IFS_DEV_MCP_GEN_MODE`).
+Copy `config.example.toml` (from the release, or [here](config.example.toml)) to `%LOCALAPPDATA%\ifs-dev-mcp\config.toml` and set at least `java`, `cust`, `core` and `docs`. Any setting can also be an environment variable, `IFS_DEV_MCP_<KEY>` (for example `IFS_DEV_MCP_GEN_MODE`).
 
 The example starts in shadow mode (see [Start in shadow mode](#start-in-shadow-mode)).
 
@@ -76,7 +80,7 @@ The example starts in shadow mode (see [Start in shadow mode](#start-in-shadow-m
 **Claude Code**, for every folder you work in:
 
 ```
-claude mcp add --scope user ifs-dev -- C:\path\to\ifs-dev-mcp\.venv\Scripts\ifs-dev-mcp.exe
+claude mcp add --scope user ifs-dev -- %LOCALAPPDATA%\ifs-dev-mcp\bin\ifs-dev-mcp.exe
 claude mcp get ifs-dev
 ```
 
@@ -85,7 +89,7 @@ Or for one project only, a `.mcp.json` in the folder you start Claude Code from:
 ```json
 {
   "mcpServers": {
-    "ifs-dev": { "command": "C:\\path\\to\\ifs-dev-mcp\\.venv\\Scripts\\ifs-dev-mcp.exe" }
+    "ifs-dev": { "command": "C:\\Users\\<you>\\AppData\\Local\\ifs-dev-mcp\\bin\\ifs-dev-mcp.exe" }
   }
 }
 ```
@@ -94,7 +98,7 @@ Or for one project only, a `.mcp.json` in the folder you start Claude Code from:
 
 ### 7. Check it
 
-Ask the agent to run the `status` tool. It lists every path, any configuration problem, the generator's version and target, how many Core components the solution set leaves out, and the state of the dependency index. Then run the tests (below); they use the same config.
+Run `%LOCALAPPDATA%\ifs-dev-mcp\bin\ifs-dev-mcp.exe --status`, or ask the agent to run the `status` tool. It lists every path, any configuration problem (a missing Java included), the generator's version and target, how many Core components the solution set leaves out, and the state of the dependency index.
 
 ## Start in shadow mode
 
@@ -150,18 +154,41 @@ Override stubs for methods that only exist in generated code (for example `Check
 |---|---|
 | `config.toml` | Your settings |
 | `codegen\<version>\` | The generator JAR, when it doesn't come from the VS Code extension (optional) |
+| `bin\ifs-dev-mcp.exe` | The server |
 | `bin\ifsdep-ai.exe`, `depmap\ifsdep-ai.idx`, `depmap\ifsdep-ai.core` | The dependency map, its index, and Core's files already read |
 | `core-view\` | Junctions to the Core components the solution set enables |
 | `shadow\` | Shadow mode's workspace copy and its `build\gen` |
 | `reference\` | Core units copied and generated for override signatures |
 | `outputs-<mode>.json` | Which files each source produced, for `generate_diff` |
 
-Everything except `config.toml`, the JAR and `ifsdep-ai.exe` can be deleted; it's rebuilt as needed.
+Everything except `config.toml`, the JAR and the two exes can be deleted; it's rebuilt as needed.
+
+## Run from source
+
+For working on the server. Needs Python 3.11+ (3.13 tested); use the `py` launcher if an older Python is first on your `PATH`.
+
+```
+git clone https://github.com/phbronson999/ifs-dev-mcp.git
+cd ifs-dev-mcp
+py -3.13 -m venv .venv
+.venv\Scripts\pip install -e ".[test]"
+```
+
+Register `.venv\Scripts\ifs-dev-mcp.exe` with the MCP client instead of the released exe. It reads the same config.
+
+### Build the exe
+
+```
+.venv\Scripts\pip install -e ".[build]"
+.venv\Scripts\pyinstaller packaging\ifs-dev-mcp.spec --noconfirm
+powershell -File packaging\smoke.ps1 -Exe dist\ifs-dev-mcp.exe
+```
+
+`dist\ifs-dev-mcp.exe` is one file with its own Python and the prompt templates. Nothing from IFS goes in it: the code generator JAR stays your own install. `smoke.ps1` starts it as an MCP client would and checks the tools, a prompt and `status`. For each release tag, a GitHub workflow builds it and runs the same check on Windows Server Core, which has no Python.
 
 ## Tests
 
 ```
-.venv\Scripts\pip install -e ".[test]"
 .venv\Scripts\pytest
 ```
 

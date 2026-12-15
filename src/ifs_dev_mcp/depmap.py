@@ -1,12 +1,15 @@
 """Run `ifsdep-ai` (from ifs-dependency-map) queries, and keep its index current.
 
-`ifsdep-ai init` always rebuilds the whole index (about 20 seconds on a full Core with v0.5.3), and
-`ifsdep-ai status` takes seconds because it checks every indexed file. So:
+`ifsdep-ai update` rebuilds the index re-reading only Cust, with Core from the `ifsdep-ai.core` file
+next to the index (about 9 seconds on a full 25R1 Core plus Cust with v0.5.4, against about 17 for
+`init`). `ifsdep-ai status` takes seconds because it checks every indexed file. So:
 
 - The first query runs `status` once. If the index is out of date, a rebuild starts.
 - After that, each query compares the Cust workspace (small, milliseconds to scan) with a
   snapshot taken when the current index was built. Any change starts a background rebuild.
-- Rebuilds write to a `rebuild` folder next to the index; the new index replaces the old one when it's done.
+- Rebuilds run `update` on the index itself: ifsdep-ai writes the new index to a temporary file and
+  swaps it in when it's done. With an older ifsdep-ai (no `update`), or an index not named
+  `ifsdep-ai.idx`, they run `init` into a `rebuild` folder next to the index and swap the result in.
 - While a rebuild is pending or running, queries answer from the old index with a note.
   `findings` waits for it by default, because checking just-edited files is its main use.
 """
@@ -42,6 +45,7 @@ class Depmap:
         self.rebuild_task: asyncio.Task | None = None
         self.changed: list[str] = []  # Cust files changed since the index was built
         self.last_error = ""
+        self.last_build = ""  # ifsdep-ai's output from the last rebuild
         self.lock = asyncio.Lock()
 
     def _check(self) -> None:
@@ -133,6 +137,17 @@ class Depmap:
             # Files changed while building: build again.
 
     async def _build_once(self) -> None:
+        target = Path(self.s.ifsdep_index)
+        if target.name == "ifsdep-ai.idx":
+            code, out, err = await self._exec("update", "--index", str(target), timeout=1200)
+            if code == 0:
+                self.last_build = out
+                return
+            if code != 2:  # 2 is a usage error: an ifsdep-ai older than update
+                raise DepmapError(f"index rebuild failed: {(err or out).strip()[-500:]}")
+        await self._init_into_folder()
+
+    async def _init_into_folder(self) -> None:
         roots = self.roots or {}
         core, cust = roots.get("Core") or self.s.core, roots.get("Cust") or self.s.cust
         target = Path(self.s.ifsdep_index)
@@ -146,6 +161,7 @@ class Depmap:
         if cust:
             args += ["--cust", cust]
         code, out, err = await self._exec(*args, timeout=1200)
+        self.last_build = out
         new_index = rebuild_dir / "ifsdep-ai.idx"
         if code or not new_index.is_file():
             raise DepmapError(f"index rebuild failed: {(err or out).strip()[-500:]}")

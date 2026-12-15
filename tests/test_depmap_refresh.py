@@ -122,3 +122,32 @@ async def test_every_bad_override_is_reported_at_once(dm):
     # A file with none reports nothing.
     assert await d.bad_overrides(os.path.join(cust, "example", "source", "example", "database", "CExampleUtil.plsql")) == ""
     await d.close()
+
+
+async def test_rebuild_reads_core_from_the_cache(dm):
+    d, util = dm
+    index = Path(d.s.ifsdep_index)
+    assert (index.parent / "ifsdep-ai.core").is_file()
+    await d.findings()
+    time.sleep(0.05)
+    _w(util, CUST_PLSQL.format(body="name_ := Alpha_Thing_API.Get_Name(id_);"))
+    out = await d.findings(rule="CONNECTION_MISSING")
+    assert "Waited" in out and "EXAMPLE" in out, out
+    assert "Core from the cache" in d.last_build, d.last_build
+    assert not (index.parent / "rebuild").exists()
+    skill = index.parent / ".claude/skills/ifs-codebase/SKILL.md"
+    assert str(index) in skill.read_text("utf-8")
+
+
+async def test_index_with_another_name_is_rebuilt_with_init(dm):
+    d, util = dm
+    index = Path(d.s.ifsdep_index)
+    other = index.with_name("other.idx")
+    index.rename(other)
+    d.s = dataclasses.replace(d.s, ifsdep_index=str(other))
+    await d.findings()
+    time.sleep(0.05)
+    _w(util, CUST_PLSQL.format(body="name_ := Alpha_Thing_API.Get_Name(id_);"))
+    out = await d.findings(rule="CONNECTION_MISSING")
+    assert "Waited" in out and "EXAMPLE" in out, out
+    assert "Core from the cache" not in d.last_build

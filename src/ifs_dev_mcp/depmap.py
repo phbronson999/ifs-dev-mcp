@@ -220,7 +220,7 @@ class Depmap:
         file: str | None = None,
         unit: str | None = None,
         rule: str | None = None,
-        cust_only: bool = False,
+        include_core: bool = False,
         limit: int | None = None,
         wait: bool = True,
     ) -> str:
@@ -235,11 +235,14 @@ class Depmap:
         for flag, v in (("--file", file), ("--unit", unit), ("--rule", rule)):
             if v:
                 args += [flag, v]
-        if cust_only:
-            args.append("--cust")
         if limit is not None:
             args += ["--limit", str(limit)]
-        return waited + await self.run(*args) + self._note()
+        # --cust works on every ifsdep-ai version; --all needs 0.5.5 or later. Older versions
+        # reject it as an unknown argument, and they show Core findings without a flag anyway.
+        text = await self.run(*args, "--all" if include_core else "--cust")
+        if include_core and "unknown argument: --all" in text:
+            text = await self.run(*args)
+        return waited + text + self._note()
 
     async def bad_overrides(self, path: str) -> str:
         """Every @Override/@Overtake in one .plsql/.plsvc with no base method, as a short report

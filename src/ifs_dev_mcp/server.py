@@ -264,18 +264,20 @@ async def findings(
     file: str | None = None,
     unit: str | None = None,
     rule: str | None = None,
-    cust_only: bool = False,
+    include_core: bool = False,
     limit: int | None = None,
     wait: bool = True,
 ) -> str:
     """Known problems the dependency map's rules found. Filter by part of a file path, unit, or rule.
+
+    Lists findings that involve Cust code. include_core=True adds findings that involve only Core.
 
     Run it on files you changed: for example CONNECTION_MISSING and DYNAMIC_NOT_GUARDED check
     calls against deploy.ini. After Cust files change, the index is rebuilt in the background
     (about 20 seconds); with wait=True (the default) this waits for it so the results include
     your changes. Other dependency tools answer from the previous index meanwhile, with a note.
     """
-    return await depmap.findings(file, unit, rule, cust_only, limit, wait)
+    return await depmap.findings(file, unit, rule, include_core, limit, wait)
 
 
 @mcp.tool()

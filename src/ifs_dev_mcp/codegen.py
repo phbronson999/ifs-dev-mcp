@@ -20,6 +20,7 @@ import os
 import re
 import shutil
 import time
+import zipfile
 from pathlib import Path
 from urllib.parse import quote, unquote, urlparse
 
@@ -27,6 +28,11 @@ from .config import DATA_DIR, Settings
 from .coreview import core_view
 
 GENERATE_REQUEST = "generateCodeWithSecondaryLocation"
+# What generation was tested with. The request above is private to the IFS Cloud Development
+# Kit extension (beta), so a newer extension or generator may change it without notice.
+TESTED_EXTENSION = "0.0.11"
+TESTED_CODEGEN = "25.1.0.0576.LSP.20260707"
+EXTENSION_ID = "ifs.ifsclouddevelopmentkit"
 SEVERITY = {1: "error", 2: "warning", 3: "info", 4: "hint"}
 # generate merges these without checking PL/SQL bodies, so syntax-check them first.
 PRECHECK_SUFFIXES = {".plsql", ".plsvc", ".views", ".storage"}
@@ -51,6 +57,74 @@ def from_uri(u: str) -> Path:
 
 class CodegenError(RuntimeError):
     pass
+
+
+def jar_build(jar: str | Path) -> str | None:
+    """The generator build from the JAR's manifest (`Codegen-Version`), e.g. 25.1.0.0576.LSP.20260707."""
+    try:
+        with zipfile.ZipFile(jar) as z:
+            manifest = z.read("META-INF/MANIFEST.MF").decode("utf-8", errors="replace")
+    except (OSError, KeyError, zipfile.BadZipFile):
+        return None
+    m = re.search(r"^Codegen-Version:\s*(\S+)", manifest, re.M)
+    return m.group(1) if m else None
+
+
+def _version_key(v: str) -> tuple:
+    return tuple(int(x) if x.isdigit() else 0 for x in re.split(r"[.-]", v))
+
+
+def extension_version(home: Path | None = None) -> str | None:
+    """The newest installed IFS Cloud Development Kit extension in VS Code, or None."""
+    root = (home or Path.home()) / ".vscode" / "extensions"
+    found = [d.name[len(EXTENSION_ID) + 1:] for d in root.glob(f"{EXTENSION_ID}-*") if d.is_dir()]
+    return max(found, key=_version_key) if found else None
+
+
+def version_report(jar: str, home: Path | None = None) -> list[str]:
+    """Status lines: installed extension and generator build against the tested ones."""
+    ext, build = extension_version(home), jar_build(jar) if jar else None
+    lines = [
+        f"IFS Cloud Development Kit extension: {ext or 'not found in VS Code'}"
+        + (" (tested)" if ext == TESTED_EXTENSION else f" (tested with {TESTED_EXTENSION})" if ext else ""),
+        f"code generator build: {build or 'unknown'}"
+        + (" (tested)" if build == TESTED_CODEGEN else f" (tested with {TESTED_CODEGEN})"),
+    ]
+    if (ext and ext != TESTED_EXTENSION) or build != TESTED_CODEGEN:
+        lines.append(
+            f"WARNING: generation uses {GENERATE_REQUEST}, a private request of the extension's code "
+            "generator, and these versions differ from the tested ones. If generate fails or returns "
+            "nothing, a changed request is the likely cause: report it on ifs-dev-mcp."
+        )
+    return lines
+
+
+def request_changed(detail: str, jar: str = "") -> CodegenError:
+    build = jar_build(jar) if jar else None
+    return CodegenError(
+        f"The code generator's {GENERATE_REQUEST} request failed in a way that suggests IFS changed it "
+        f"({detail}). This server was tested with extension {TESTED_EXTENSION} and generator build "
+        f"{TESTED_CODEGEN}; installed: extension {extension_version() or 'not found'}, generator build "
+        f"{build or 'unknown'}. Generate in Developer Studio meanwhile, and report this on ifs-dev-mcp."
+    )
+
+
+def check_result(res, jar: str = "") -> dict:
+    """The generate request's result as {status, generatedFiles}; a shape we don't know means it changed."""
+    if res is None:
+        return {}
+    if isinstance(res, str):
+        return {"status": res}
+    if not isinstance(res, dict) or not ({"status", "error", "generatedFiles"} & res.keys()):
+        raise request_changed(f"unexpected result: {str(res)[:200]}", jar)
+    files = res.get("generatedFiles")
+    if files is not None and not (isinstance(files, list) and all(isinstance(f, str) for f in files)):
+        raise request_changed(f"generatedFiles is not a list of paths: {str(files)[:200]}", jar)
+    return res
+
+
+def _unknown_method(err: str) -> bool:
+    return "-32601" in err or bool(re.search(r"unsupported request method|unhandled method|method not found", err, re.I))
 
 
 def _strip_task(line: str) -> str:
@@ -472,11 +546,14 @@ class Codegen:
                 "files": [], "errors": syntax, "warnings": [], "status": "", "seconds": time.time() - t0,
                 "source": real, "blocked": True,
             }
-        res = await c.request(GENERATE_REQUEST, [to_uri(gen_path), str(self.core)], timeout=timeout)
+        try:
+            res = await c.request(GENERATE_REQUEST, [to_uri(gen_path), str(self.core)], timeout=timeout)
+        except CodegenError as e:
+            if _unknown_method(str(e)):
+                raise request_changed(f"the generator doesn't know the request: {e}", self.s.jar) from e
+            raise
         secs = time.time() - t0
-        res = res or {}
-        if isinstance(res, str):
-            res = {"status": res}
+        res = check_result(res, self.s.jar)
         status = str(res.get("status") or res.get("error") or "")
         files = [from_uri(f) if isinstance(f, str) else Path(str(f)) for f in res.get("generatedFiles") or []]
         files = [f if f.is_absolute() else self.s.gen_root / f for f in files]

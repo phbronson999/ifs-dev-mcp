@@ -23,7 +23,8 @@ from pathlib import Path
 from xml.sax.saxutils import escape
 
 from . import cdb
-from .codegen import GENERATE_REQUEST, LspClient, from_uri, to_uri
+from .codegen import (GENERATE_REQUEST, CodegenError, LspClient, _unknown_method, check_result, from_uri,
+                      request_changed, to_uri)
 from .config import DATA_DIR, Settings
 from .coreview import core_view
 
@@ -407,8 +408,13 @@ class Scaffold:
             await client.start()
             try:
                 res = await client.request(GENERATE_REQUEST, [to_uri(ws / core_model.relative_to(core_root)), str(core)], timeout=900)
+            except CodegenError as e:
+                if _unknown_method(str(e)):
+                    raise request_changed(f"the generator doesn't know the request: {e}", self.s.jar) from e
+                raise
             finally:
                 await client.stop()
+            res = check_result(res, self.s.jar)
         files = [from_uri(f) if f.startswith("file:") else Path(f) for f in (res or {}).get("generatedFiles") or []]
         root = os.path.normcase(os.path.realpath(self.ref_root))
         stray = [f for f in files if not os.path.normcase(os.path.realpath(f)).startswith(root)]

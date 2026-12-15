@@ -63,7 +63,7 @@ It takes about 22 seconds on a full 25R1 Core plus Cust, and also saves Core's f
 
 ### 4. Get the docs vault
 
-Clone the vault repo (internal), or download [IFS-Dev-Docs-Vault.zip](https://phbronson999.github.io/ifs-dev-docs/IFS-Dev-Docs-Vault.zip) from the [docs site](https://phbronson999.github.io/ifs-dev-docs) and unzip it. The server reads its notes and the skills in its `.claude\skills\` folder; Obsidian isn't needed.
+Clone the vault repo (internal), or use **Download as Obsidian vault** on the [docs site](https://phbronson999.github.io/ifs-dev-docs) and unzip the download. The server reads its notes and the skills in its `.claude\skills\` folder; Obsidian isn't needed.
 
 ### 5. Write the config
 

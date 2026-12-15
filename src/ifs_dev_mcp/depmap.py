@@ -225,6 +225,31 @@ class Depmap:
             args += ["--limit", str(limit)]
         return waited + await self.run(*args) + self._note()
 
+    async def bad_overrides(self, path: str) -> str:
+        """Every @Override/@Overtake in one .plsql/.plsvc with no base method, as a short report
+        (empty when there are none). The generator stops at the first one; this lists them all."""
+        self._check()
+        await self._freshness()
+        await self.wait_for_rebuild()
+        text = await self.run("findings", "--file", Path(path).as_posix(), "--rule", "OVERRIDE_NO_BASE", "--limit", "100")
+        bad = []
+        for block in re.split(r"\n\s*\n", text):
+            if not block.startswith(("WARNING OVERRIDE_NO_BASE", "ERROR OVERRIDE_NO_BASE")):
+                continue
+            title = block.splitlines()[0].split("OVERRIDE_NO_BASE", 1)[1].strip()
+            line = re.search(r"^\s*at .*:(\d+)\s*$", block, re.M)
+            bad.append((int(line.group(1)) if line else 0, f"- line {line.group(1)}: {title}" if line else f"- {title}"))
+        if not bad:
+            return ""
+        bad = [b for _, b in sorted(bad)]
+        return (
+            f"The dependency map found {len(bad)} @Override/@Overtake method(s) in {Path(path).name} "
+            "with no base method in the indexed Core and Cust code. The generator stops at the first one, "
+            "so fix them all: check each name and parameter list against the base package "
+            "(`unit <Package>_API` lists its methods), or drop the annotation if it's a new method.\n"
+            + "\n".join(bad)
+        )
+
     async def status(self) -> str:
         self._check()
         await self._freshness()

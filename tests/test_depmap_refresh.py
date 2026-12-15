@@ -3,6 +3,7 @@ import dataclasses
 import os
 import subprocess
 import time
+from pathlib import Path
 
 import pytest
 
@@ -78,4 +79,46 @@ async def test_queries_note_a_running_rebuild(dm):
         assert "being rebuilt" in out and "CExampleUtil.plsql" in out
     await d.wait_for_rebuild()
     assert "being rebuilt" not in await d.query("find", "C_Do_It")
+    await d.close()
+
+
+BAD_OVERRIDES = """layer Cust;
+
+@Override
+FUNCTION Get_Name (
+   id_ IN VARCHAR2 ) RETURN VARCHAR2
+IS
+BEGIN
+   RETURN super(id_);
+END Get_Name;
+
+@Override
+FUNCTION Get_Nmae (
+   id_ IN VARCHAR2 ) RETURN VARCHAR2
+IS
+BEGIN
+   RETURN super(id_);
+END Get_Nmae;
+
+@Overtake Core
+PROCEDURE Do_Something_Else___ (
+   id_ IN VARCHAR2 )
+IS
+BEGIN
+   NULL;
+END Do_Something_Else___;
+"""
+
+
+async def test_every_bad_override_is_reported_at_once(dm):
+    d, _ = dm
+    cust = d.s.cust
+    path = os.path.join(cust, "alpha", "source", "alpha", "database", "AlphaThing-Cust.plsql")
+    _w(Path(path), BAD_OVERRIDES)
+    out = await d.bad_overrides(path)  # waits for the rebuild that picks up the new file
+    assert "found 2 @Override/@Overtake" in out, out
+    assert "line 12: @Override Get_Nmae" in out and "line 20: @Overtake Do_Something_Else___" in out, out
+    assert "Get_Name has" not in out, out
+    # A file with none reports nothing.
+    assert await d.bad_overrides(os.path.join(cust, "example", "source", "example", "database", "CExampleUtil.plsql")) == ""
     await d.close()

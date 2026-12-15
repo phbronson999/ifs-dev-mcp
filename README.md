@@ -108,7 +108,7 @@ Before letting the agent write into your project's `build\gen`, run with `gen_mo
 
 | Group | Tools |
 |---|---|
-| Code generator | `validate`, `generate`, `generate_diff`, `read_generated`, `compare_with_devstudio` |
+| Code generator | `validate`, `generate`, `generate_diff`, `read_generated`, `compare_with_devstudio` (when a `.plsql`/`.plsvc` fails to generate, every `@Override`/`@Overtake` with no base is listed, not just the first the generator stops at) |
 | Dependency map | `unit`, `find`, `callers`, `callees`, `impact`, `trace`, `findings`. When Cust files change, the index is rebuilt in the background and swapped in; other queries note that they may be stale, and `findings` waits for the rebuild |
 | Scaffolding | `scaffold_cust_file` (entity, enumeration, utility, plsql, plsvc, views, storage, projection, client: path, header, sections; `-Cust` extensions of Core units or new Cust units; plsql `@Override` stubs with the exact signature from Core or IFS's generated base; the `-Cust` model file the generator needs alongside Cust source; `write=True` writes new files with CRLF), `scaffold_attribute` and `scaffold_reference` (model XML in the generator's element order, from the text syntax's flags) |
 | Real examples | `find_examples`: a construct's uses in the Cust workspace, then Core (skipping components the solution set leaves out), with counts per component and short excerpts |

@@ -22,6 +22,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from xml.sax.saxutils import escape
 
+from . import cdb
 from .codegen import GENERATE_REQUEST, LspClient, from_uri, to_uri
 from .config import DATA_DIR, Settings
 from .coreview import core_view
@@ -382,11 +383,12 @@ class Scaffold:
 
     # -- reference generation (signatures of generated methods) --
 
-    async def _reference_base(self, core_model: Path, name: str) -> Path:
-        """Generate the Core unit in a private workspace and return its -Base.plsql."""
+    async def _reference_base(self, core_model: Path, name: str, output: str | None = None) -> Path:
+        """Generate the Core unit in a private workspace and return one of its generated files
+        (by default its -Base.plsql; `output` names another, such as the .cre)."""
         comp = core_model.parent.name
         ws = self.ref_root / "workspace"
-        gen = self.ref_root / "build" / "gen" / "db" / comp / "database" / comp / f"{name}-Base.plsql"
+        gen = self.ref_root / "build" / "gen" / "db" / comp / "database" / comp / (output or f"{name}-Base.plsql")
         core_root = Path(self.s.core)
         srcs = [core_model] + [
             core_root / comp / "source" / comp / "database" / f"{name}.{e}" for e in ("plsql", "views", "storage")
@@ -416,7 +418,7 @@ class Scaffold:
                 + ", ".join(str(f) for f in stray[:5])
             )
         if not gen.is_file():
-            raise ScaffoldError(f"reference generation of {name} produced no -Base.plsql: {str(res)[:300]}")
+            raise ScaffoldError(f"reference generation of {name} produced no {gen.name}: {str(res)[:300]}")
         return gen
 
     async def signature(self, name: str, method: str, comp: str, core_model: Path | None, model_kind: str) -> tuple[Method | None, str]:
@@ -499,6 +501,59 @@ class Scaffold:
                 else:
                     notes.insert(0, f"Create {cpath.name} first (scaffold_cust_file kind={mk}): the generator needs it.")
         return {"path": path, "text": text, "exists": exists, "notes": notes, "extends": core, "companion": companion}
+
+    async def cdb(self, name: str, description: str | None = None, component: str | None = None) -> dict:
+        """A .cdb for what generating the entity's -Cust.entity added to the database: the whole
+        table for a new Cust entity, only the Cust columns, indexes and sequences for a Core one.
+        Reads the generated .cre, so generate the entity first."""
+        if name.endswith("-Cust"):
+            name = name[:-5]
+        core = self.core_model(name, "entity")
+        cust = Path(self.s.cust)
+        if core:
+            comp = self._component_of(core)
+        elif component:
+            comp = component.upper()
+        else:
+            found = sorted(cust.glob(f"*/model/*/{name}-Cust.entity"))
+            if not found:
+                raise ScaffoldError(f"no {name}-Cust.entity in the workspace and no Core entity {name}: give component, or create the entity first")
+            comp = found[0].parent.name.upper()
+        model = self._cust_path(comp, name, "entity")
+        if not model.is_file():
+            raise ScaffoldError(f"{model} doesn't exist: the .cdb comes from generating it, so write and generate it first")
+        c = comp.lower()
+        cre = self.s.gen_root / "db" / c / "database" / c / f"{name}.cre"
+        inputs = [p for p in (model, self._cust_path(comp, name, "storage")) if p.is_file()]
+        if not cre.is_file() or cre.stat().st_mtime < max(p.stat().st_mtime for p in inputs):
+            raise ScaffoldError(f"{cre.name} is missing or older than {' / '.join(p.name for p in inputs)}: "
+                                f"run generate on {model} first, then ask again")
+        blocks = cdb.parse(cre.read_text("utf-8", errors="replace"))
+        base = None
+        notes: list[str] = []
+        if core:
+            base = cdb.parse((await self._reference_base(core, name, f"{name}.cre")).read_text("utf-8", errors="replace"))
+            changed = cdb.changed_from_core(blocks, base)
+            if changed:
+                notes.append("These Core columns get a different definition from the Cust layer: "
+                             + ", ".join(changed) + ". Check that you mean to change them in the database.")
+        new, skipped = cdb.changes(blocks, base, await asyncio.to_thread(cdb.read_cdbs, cust))
+        for f, items in skipped.items():
+            notes.append(f"Already in {f}, so left out: {', '.join(items)}.")
+        desc = description or name
+        path = cust / c / "source" / c / "database" / cdb.file_name(desc, comp)
+        if not new:
+            notes.insert(0, "Nothing to add: the database already gets everything this entity's generated .cre has"
+                         + (" beyond Core." if core else "."))
+            return {"path": None, "text": None, "notes": notes, "cre": cre}
+        what = (f"added {', '.join(b.name for b in new)}" if not core else
+                "added " + ", ".join([c_.lower() for b in new if b.is_table for c_ in b.columns]
+                                     + [b.name for b in new if not b.is_table]) + f" to {name}")
+        text = cdb.render(new, path.name, comp, what)
+        if path.exists():
+            notes.insert(0, f"{path} already exists: add these blocks to it, or pass another description.")
+        notes.append("Replace SIGN in the history line with your signature.")
+        return {"path": path, "text": text, "notes": notes, "cre": cre}
 
     def missing_model(self, source: Path) -> dict | None:
         """For a -Cust source file whose -Cust model file isn't in the workspace: the file to

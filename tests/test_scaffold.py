@@ -115,6 +115,20 @@ async def test_extend_core_entity_with_attribute_and_reference(env):
     sc.write(r["path"], _insert(r["text"], "</ENTITY>", attrs))
     await _generate_clean(g, r["path"])
 
+    # The .cdb adds only the new stored column to the Core table (not the derived one).
+    c = await sc.cdb("CustomerOrder", "Delivery note")
+    assert c["path"].name.endswith("_DeliveryNote_Order.cdb") and c["path"].parent.name == "database"
+    text = c["text"]
+    assert "table_name_ VARCHAR2(30) := 'CUSTOMER_ORDER_TAB';" in text
+    assert "Set_Table_Column(columns_, 'C_DELIVERY_NOTE', 'VARCHAR2(2000)', 'Y');" in text
+    assert text.count("Set_Table_Column(") == 1, text
+    assert "Create_Or_Replace_Table" in text and "INDEX DEFINITIONS" not in text
+    assert "--  Module : ORDER" in text and "Template Version 2.6" in text
+    sc.write(c["path"], text)
+    # Once a .cdb creates it, a new script has nothing to add.
+    again = await sc.cdb("CustomerOrder")
+    assert again["text"] is None and any(c["path"].name in n for n in again["notes"]), again["notes"]
+
 
 @live
 async def test_new_entity_enumeration_and_utility(env):
@@ -139,6 +153,14 @@ async def test_new_entity_enumeration_and_utility(env):
     ])
     sc.write(r["path"], _insert(r["text"], "</ENTITY>", body))
     await _generate_clean(g, r["path"])
+
+    # A new entity's .cdb is its whole table, with keys.
+    c = await sc.cdb("CExampleThing")
+    text = c["text"]
+    assert c["path"].name.endswith("_CExampleThing_Appsrv.cdb")
+    for col in ("THING_NO", "DESCRIPTION", "STATUS", "CONTRACT", "ROWVERSION", "ROWKEY"):
+        assert f"'{col}'" in text, col
+    assert "C_EXAMPLE_THING_PK" in text and "C_EXAMPLE_THING_RK" in text and "INDEX DEFINITIONS" in text
 
     r = await sc.file("utility", "CExampleUtil", component="APPSRV")
     sc.write(r["path"], r["text"])

@@ -26,7 +26,7 @@ The agent never deploys. The developer reviews the changes and deploys from Deve
 | 5 | The Core files checkout | The layer below Cust: what the agent reads, extends and generates against | The `core-files\<version>\checkout` folder Developer Studio uses for the project |
 | 6 | The solution set | So generation sees only the Core components you have, as Developer Studio does | `customer-baseline\fndbas\solutionset.yaml` in the project's parent folder (found automatically) |
 | 7 | `ifsdep-ai.exe` | The dependency map | `ifsdep-ai.exe` from the latest [ifs-dependency-map release](https://github.com/phbronson999/ifs-dependency-map/releases) (v0.5.1 tested) |
-| 8 | The docs vault | Notes and skills | Internal: clone the IFS-Tech-Docs vault repo; it has every skill. Public: **Download as Obsidian vault** on the [docs site](https://phbronson999.github.io/ifs-dev-docs) (see [Known gaps](#known-gaps)) |
+| 8 | The docs vault | Notes and skills | Internal: clone the IFS-Tech-Docs vault repo; it has every skill. Public: **Download as Obsidian vault** on the [docs site](https://phbronson999.github.io/ifs-dev-docs) |
 | 9 | An MCP client | Runs the agent | [Claude Code](https://claude.com/claude-code) (recommended) or VS Code with GitHub Copilot |
 
 Plan for about 8 GB of free memory while the agent works: the generator runs with `-Xmx6g`, and scaffolding briefly starts a second generator.
@@ -124,27 +124,15 @@ The loop the server teaches the agent: look up (`unit`, `find_examples`, docs, s
 - **`in-place`** (the default when the config doesn't set it): generates into the project's real `build\gen`, exactly like Developer Studio, so Developer Studio deploys what the agent generated. Developer Studio marks some generated files read-only; the generator overwrites them and keeps the flag, and new files are left writable. Any output that lands outside `build\gen` is reported as an error.
 - **`shadow`**: the workspace is mirrored into `%LOCALAPPDATA%\ifs-dev-mcp\shadow\workspace` (only changed files are copied) and generated there; Developer Studio's `build\gen` is never touched. `compare_with_devstudio` diffs the two outputs.
 
-## Known gaps
-
-What we found while building and testing it. Most are handled by the server or the skills; they're listed so you know where to look when something goes wrong.
-
-- **The generator doesn't check PL/SQL bodies.** It merges broken `.plsql` into the package without an error. `generate` therefore syntax-checks `.plsql`, `.plsvc`, `.views` and `.storage` files first and stops on errors. Neither checks names or types inside a body: a misspelled column or API only fails when Oracle compiles the deployed package.
-- **`generate` stops at the first bad `@Override`.** Fix it and generate again until it's clean.
-- **Every Cust source file needs its `-Cust` model file.** A `-Cust.plsql` without a `-Cust.entity` (or `.utility`) in the workspace gives "No valid file to generate code for". `scaffold_cust_file` provides the model file when it's missing.
-- **The generator writes next to the real folder of the file it generates**, even through a link. Never point it at a Core file: it would write a `build\gen` next to the Core checkout. The server only generates workspace files, and makes its own copies for reference generation.
-- **Cust components don't deploy `.cre` files.** New tables and columns need a `.cdb` script. The agent writes it from the generated `.cre`, but Developer Studio's Database Change Script wizard normally creates it together with its `.ins`.
-- **Projection references are never exposed automatically.** Entity attributes are; every reference, new or already on the Core entity, needs an `@Override entity` in the projection. The prompts say so; the `marble-projection` skill doesn't yet ([vault issue #153](https://github.com/phbronson999/Obsidian-IFS-Tech-Docs-Vault/issues/153)).
-- **Dynamic dependencies must match `deploy.ini`.** `findings` checks it (`CONNECTION_MISSING`, `DYNAMIC_NOT_GUARDED`). Its fix text suggests annotating public methods, where the annotation isn't allowed; use `$IF ... $ELSE ... $END` instead ([ifs-dependency-map #27](https://github.com/phbronson999/ifs-dependency-map/issues/27)).
-- **Index rebuilds are full rebuilds** (about 1.5 minutes), so `findings` right after an edit waits that long ([ifs-dependency-map #28](https://github.com/phbronson999/ifs-dependency-map/issues/28)).
-- **The public vault download doesn't have the Base Server skills yet** (`marble-entity`, `marble-enumeration`, `marble-utility`, `marble-plsql`, `marble-views-storage`). Use the vault repo until the next site update.
-- **The generator is driven through a private extension request.** `generateCodeWithSecondaryLocation` isn't documented and may change between extension versions. It's isolated in [codegen.py](src/ifs_dev_mcp/codegen.py); check `status` after updating the extension.
-- **Windows only, so far.** The Core view uses directory junctions; there's a symlink fallback for other systems, but it hasn't been tested.
-
 ## How it works
 
 ### The code generator
 
 The JAR runs as a language server (`java -jar ifs-dev-buildtasks.jar -lsp`), the same way the VS Code extension runs it, kept alive for the session because the JVM is slow to start. Diagnostics come from `textDocument/publishDiagnostics` and cover syntax only. Generation uses the extension's `generateCodeWithSecondaryLocation [fileUri, corePath]` request. Semantic problems, such as a reference to a model that doesn't exist, show up as `ERROR` lines in the generator log.
+
+### Where output goes
+
+The generator writes `build\gen` next to the real folder of the file it generates, even through a junction or link, so generating a Core file would write beside the Core checkout. The server only generates workspace files, and refuses any result with output outside its expected folder.
 
 ### Solution set
 

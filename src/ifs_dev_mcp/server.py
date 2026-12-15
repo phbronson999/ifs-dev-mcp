@@ -248,7 +248,7 @@ async def findings(
 
     Run it on files you changed: for example CONNECTION_MISSING and DYNAMIC_NOT_GUARDED check
     calls against deploy.ini. After Cust files change, the index is rebuilt in the background
-    (about 1.5 minutes); with wait=True (the default) this waits for it so the results include
+    (about 20 seconds); with wait=True (the default) this waits for it so the results include
     your changes. Other dependency tools answer from the previous index meanwhile, with a note.
     """
     return await depmap.findings(file, unit, rule, cust_only, limit, wait)

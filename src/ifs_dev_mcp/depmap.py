@@ -1,6 +1,6 @@
 """Run `ifsdep-ai` (from ifs-dependency-map) queries, and keep its index current.
 
-`ifsdep-ai init` always rebuilds the whole index (about 1.5 minutes on a full Core), and
+`ifsdep-ai init` always rebuilds the whole index (about 20 seconds on a full Core with v0.5.2), and
 `ifsdep-ai status` takes seconds because it checks every indexed file. So:
 
 - The first query runs `status` once. If the index is out of date, a rebuild starts.

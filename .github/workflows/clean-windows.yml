@@ -62,6 +62,9 @@ jobs:
           "--- in the container"
           docker run --rm -v "${src}:C:\src" mcr.microsoft.com/windows/servercore:ltsc2022 cmd /c "C:\src\dist\ifs-dev-mcp.exe < C:\src\raw.jsonl"
           "exit $LASTEXITCODE"
+          "--- in the container, pipe held open 20 s"
+          docker run --rm -v "${src}:C:\src" mcr.microsoft.com/windows/servercore:ltsc2022 cmd /c "(type C:\src\raw.jsonl & ping -n 20 127.0.0.1 >nul) | C:\src\dist\ifs-dev-mcp.exe"
+          "exit $LASTEXITCODE"
 
       - name: The exe works as an MCP server there
         timeout-minutes: 10

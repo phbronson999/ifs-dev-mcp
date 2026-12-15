@@ -107,8 +107,10 @@ async def generate(path: str, log_lines: int = 0) -> str:
 
     .plsql, .plsvc, .views and .storage files are syntax-checked first, because the generator
     merges PL/SQL without checking it. If that check finds errors, nothing is generated.
+    A -Cust source file also needs its -Cust model file in the workspace; if it's missing,
+    nothing is generated and the reply names the file (with its text for a Core unit).
     """
-    return await codegen.generate(_abs(path), log_lines)
+    return await _missing_model(_abs(path)) or await codegen.generate(_abs(path), log_lines)
 
 
 @mcp.tool()
@@ -118,7 +120,23 @@ async def generate_diff(path: str, context: int = 3, max_lines: int = 600) -> st
     Use after editing a Cust file to see exactly what the edit does to the generated
     PL/SQL API, views, storage and metadata.
     """
-    return await codegen.generate_diff(_abs(path), context, max_lines)
+    return await _missing_model(_abs(path)) or await codegen.generate_diff(_abs(path), context, max_lines)
+
+
+async def _missing_model(path: str) -> str | None:
+    """The generator rejects a -Cust source file without its -Cust model file with only "No valid
+    file to generate code for was found". Say which file is missing instead."""
+    m = await asyncio.to_thread(scaffold.missing_model, Path(path))
+    if not m:
+        return None
+    src = Path(path).name
+    if m["text"]:
+        return (f"Not generated: {src} needs {m['path'].name} in the workspace, and it isn't there. "
+                f"Write it to {m['path']} (or use scaffold_cust_file with write=True), then generate again:\n\n"
+                + m["text"])
+    names = " or ".join(p.name for p in m["candidates"])
+    return (f"Not generated: {src} needs its model file ({names}) in the workspace, and there isn't one. "
+            "Create it first (scaffold_cust_file; for a new Cust unit give component), then generate again.")
 
 
 @mcp.tool()

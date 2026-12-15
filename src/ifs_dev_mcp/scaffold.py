@@ -29,6 +29,9 @@ from .coreview import core_view
 MODEL_KINDS = ("entity", "enumeration", "utility", "projection", "client", "fragment")
 SOURCE_KINDS = ("plsql", "plsvc", "views", "storage")
 KINDS = ("entity", "enumeration", "utility", "plsql", "plsvc", "views", "storage", "projection", "client")
+# The model file a -Cust source file belongs to (checked against a real 25R1 workspace).
+SOURCE_MODELS = {"plsql": ("entity", "utility"), "views": ("entity", "utility"),
+                 "storage": ("entity", "utility"), "plsvc": ("projection", "fragment")}
 NS = {
     "entity": "urn:ifsworld-com:schemas:entity_entity",
     "enumeration": "urn:ifsworld-com:schemas:enumeration_enumeration",
@@ -496,6 +499,28 @@ class Scaffold:
                 else:
                     notes.insert(0, f"Create {cpath.name} first (scaffold_cust_file kind={mk}): the generator needs it.")
         return {"path": path, "text": text, "exists": exists, "notes": notes, "extends": core, "companion": companion}
+
+    def missing_model(self, source: Path) -> dict | None:
+        """For a -Cust source file whose -Cust model file isn't in the workspace: the file to
+        create and, when the unit is in Core, its text. None when the model file exists or the
+        path isn't a Cust source file (<comp>/source/<comp>/database/<Name>-Cust.<ext>)."""
+        kind = source.suffix.lower().lstrip(".")
+        if kind not in SOURCE_MODELS or not source.stem.endswith("-Cust") or source.parent.name.lower() != "database":
+            return None
+        name, comp = source.stem[:-5], source.parents[1].name
+        candidates = [self._cust_path(comp, name, mk) for mk in SOURCE_MODELS[kind]]
+        if any(p.is_file() for p in candidates):
+            return None
+        C = comp.upper()
+        for mk, path in zip(SOURCE_MODELS[kind], candidates):
+            core = self.core_model(name, mk)
+            if core:
+                text = {"entity": lambda: self._entity(name, C, extends=True),
+                        "utility": lambda: self._utility(name, C),
+                        "projection": lambda: self._marble("projection", name, C, core, PROJECTION_SECTIONS, None),
+                        }.get(mk, lambda: None)()
+                return {"path": path, "text": text, "candidates": [path]}
+        return {"path": None, "text": None, "candidates": candidates}
 
     def _xml_root(self, kind: str, body: list[str]) -> str:
         root = kind.upper()

@@ -175,3 +175,26 @@ async def test_views_storage_projection_client_headers(env):
         assert r["extends"]
         sc.write(r["path"], r["text"])
         assert "no syntax errors" in await g.validate([str(r["path"])])
+
+
+@live
+def test_missing_model_file_is_named(tmp_path):
+    ws = tmp_path / "workspace"
+    sc = Scaffold(dataclasses.replace(S, cust=str(ws)))
+    db = ws / "order" / "source" / "order" / "database"
+    db.mkdir(parents=True)
+    src = db / "CustomerOrder-Cust.plsql"
+    src.write_text("layer Cust;\n")
+    m = sc.missing_model(src)
+    assert m["path"] == ws / "order" / "model" / "order" / "CustomerOrder-Cust.entity"
+    assert "<LAYER>Cust</LAYER>" in m["text"] and "<COMPONENT>ORDER</COMPONENT>" in m["text"]
+    sc.write(m["path"], m["text"])
+    assert sc.missing_model(src) is None
+    # A new Cust unit: either model kind would do, and there's no Core text to offer
+    new = db / "CExampleThing-Cust.views"
+    new.write_text("layer Cust;\n")
+    m = sc.missing_model(new)
+    assert m["path"] is None and [p.suffix for p in m["candidates"]] == [".entity", ".utility"]
+    # Model files and files outside source/<comp>/database aren't checked
+    assert sc.missing_model(m["candidates"][0]) is None
+    assert sc.missing_model(tmp_path / "CustomerOrder-Cust.plsql") is None

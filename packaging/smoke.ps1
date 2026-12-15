@@ -26,11 +26,16 @@ function Send($msg) {
     $p.StandardInput.BaseStream.Flush()
 }
 
-# Stops the server and fails with what it wrote to stderr.
+# Stops the server and fails with what it wrote to stderr. The onefile exe is a launcher
+# plus a Python child that holds the pipes, so the whole process tree is killed.
 function Fail($why) {
-    if (-not $p.HasExited) { $p.Kill() }
+    & taskkill.exe /T /F /PID $p.Id 2>&1 | Out-Null
     [void]$p.WaitForExit(10000)
-    throw "$why`nserver stderr:`n$($stderr.Result)"
+    $err = if ($stderr.Wait(10000)) { $stderr.Result } else { "(stderr still open)" }
+    Say "FAILED: $why"
+    Say "server stderr:"
+    Say $err
+    exit 1
 }
 
 function Receive($id) {
@@ -77,7 +82,7 @@ Say "status:"
 $status -split "`n" | Select-Object -First 3 | ForEach-Object { Say "  $_" }
 
 $p.StandardInput.BaseStream.Close()
-if (-not $p.WaitForExit(60000)) { $p.Kill(); throw "the server didn't exit after stdin closed" }
+if (-not $p.WaitForExit(60000)) { Fail "the server didn't exit after stdin closed" }
 Say "exit: $($p.ExitCode)"
 if ($p.ExitCode -ne 0) { throw "the server exited with $($p.ExitCode): $($stderr.Result)" }
 Say "OK"

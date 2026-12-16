@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import glob
 import os
+import shutil
 import tomllib
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -78,6 +79,11 @@ class Settings:
                 out.append(f"{key} is not set")
             elif not Path(v).is_dir():
                 out.append(f"{key} folder not found: {v}")
+        if not (Path(self.java).is_file() or shutil.which(self.java)):
+            out.append(
+                f"Java not found: {self.java}. The code generator needs Java 11 or later; "
+                "install it, and set `java` in the config if it isn't on PATH"
+            )
         if not self.jar or not Path(self.jar).is_file():
             out.append(f"code generator JAR not found: {self.jar or '(not set)'}")
         if not self.ifsdep_ai or not Path(self.ifsdep_ai).is_file():

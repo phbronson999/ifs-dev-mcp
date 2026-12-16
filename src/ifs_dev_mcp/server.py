@@ -22,6 +22,7 @@ from .depmap import Depmap, DepmapError
 from .docs import Docs
 from .examples import Examples, ExamplesError
 from .scaffold import Scaffold, ScaffoldError, attribute_xml, reference_xml
+from .stdio import run_stdio
 
 settings = config.load()
 codegen = Codegen(settings)
@@ -624,7 +625,7 @@ def main() -> None:
         print(f"unknown arguments: {' '.join(args)}\n{USAGE}", end="", file=sys.stderr)
         sys.exit(2)
     else:
-        mcp.run()
+        run_stdio(mcp)
 
 
 if __name__ == "__main__":

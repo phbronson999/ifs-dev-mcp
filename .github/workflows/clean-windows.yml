@@ -49,26 +49,13 @@ jobs:
           docker run --rm -v "${src}:C:\src" mcr.microsoft.com/windows/servercore:ltsc2022 C:\src\dist\ifs-dev-mcp.exe --status
           if ($LASTEXITCODE -ne 0) { throw "ifs-dev-mcp.exe --status failed (exit $LASTEXITCODE)" }
 
-      - name: Diagnostic - raw pipe into the exe
-        continue-on-error: true
-        timeout-minutes: 4
-        run: |
-          $src = "${{ github.workspace }}"
-          $init = '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"raw","version":"0"}}}'
-          [IO.File]::WriteAllText("$src\raw.jsonl", $init + "`n", (New-Object Text.UTF8Encoding($false)))
-          "--- on the runner"
-          cmd /c "dist\ifs-dev-mcp.exe < raw.jsonl"
-          "exit $LASTEXITCODE"
-          "--- in the container"
-          docker run --rm -v "${src}:C:\src" mcr.microsoft.com/windows/servercore:ltsc2022 cmd /c "C:\src\dist\ifs-dev-mcp.exe < C:\src\raw.jsonl"
-          "exit $LASTEXITCODE"
-          "--- in the container, pipe held open 20 s"
-          docker run --rm -v "${src}:C:\src" mcr.microsoft.com/windows/servercore:ltsc2022 cmd /c "(type C:\src\raw.jsonl & ping -n 20 127.0.0.1 >nul) | C:\src\dist\ifs-dev-mcp.exe"
-          "exit $LASTEXITCODE"
-
       - name: The exe works as an MCP server there
         timeout-minutes: 10
         run: |
           $src = "${{ github.workspace }}"
-          docker run --rm -v "${src}:C:\src" mcr.microsoft.com/windows/servercore:ltsc2022 powershell -NoProfile -ExecutionPolicy Bypass -File C:\src\packaging\smoke.ps1 -Exe C:\src\dist\ifs-dev-mcp.exe
+          # The check is a Node client, as Claude Code and VS Code are. node.exe is one file,
+          # so it's copied in from the runner; the container still has no Python.
+          New-Item -ItemType Directory -Force "$src\node" | Out-Null
+          Copy-Item (Get-Command node).Source "$src\node\node.exe"
+          docker run --rm -v "${src}:C:\src" mcr.microsoft.com/windows/servercore:ltsc2022 C:\src\node\node.exe C:\src\packaging\smoke.mjs C:\src\dist\ifs-dev-mcp.exe
           if ($LASTEXITCODE -ne 0) { throw "the MCP check failed (exit $LASTEXITCODE)" }

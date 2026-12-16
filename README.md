@@ -181,10 +181,10 @@ Register `.venv\Scripts\ifs-dev-mcp.exe` with the MCP client instead of the rele
 ```
 .venv\Scripts\pip install -e ".[build]"
 .venv\Scripts\pyinstaller packaging\ifs-dev-mcp.spec --noconfirm
-powershell -File packaging\smoke.ps1 -Exe dist\ifs-dev-mcp.exe
+node packaging\smoke.mjs dist\ifs-dev-mcp.exe
 ```
 
-`dist\ifs-dev-mcp.exe` is one file with its own Python and the prompt templates. Nothing from IFS goes in it: the code generator JAR stays your own install. `smoke.ps1` starts it as an MCP client would and checks the tools, a prompt and `status`. For each release tag, a GitHub workflow builds it and runs the same check on Windows Server Core, which has no Python.
+`dist\ifs-dev-mcp.exe` is one file with its own Python and the prompt templates. Nothing from IFS goes in it: the code generator JAR stays your own install. `smoke.mjs` (Node) starts it as an MCP client would and checks the tools, a prompt and `status`. For each release tag, a GitHub workflow builds it and runs the same check on Windows Server Core, which has no Python.
 
 ## Tests
 

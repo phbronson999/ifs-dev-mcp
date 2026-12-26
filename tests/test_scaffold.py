@@ -511,7 +511,8 @@ async def test_both_lookup_tools_write_the_same_skeleton_and_seed_note(tmp_path)
     r = sc.new_entity("CExampleSize", "APPSRV", attrs[:2], kind="lookup", validity="DateInterval")
     assert "<DB_OBJVERSION_STYLE>number</DB_OBJVERSION_STYLE>" in r["text"] and "DB_SORT_COLUMN" not in r["text"]
     assert "<VALIDITY>DateInterval</VALIDITY>" in r["text"] and any("SeqNo" in n for n in r["notes"])
-    assert "(EXAMPLE_COLOR, CLIENT_VALUE, ROWVERSION) SELECT" in next(n for n in r["notes"] if ".ins" in n)
+    assert "(EXAMPLE_COLOR, CLIENT_VALUE, ROWVERSION, ROWVALIDFROM, ROWVALIDTO) SELECT" in next(
+        n for n in r["notes"] if ".ins" in n)
     assert not any(".ins" in n for n in sc.new_entity("CExampleThing", "APPSRV", attrs)["notes"])
 
 
@@ -1008,3 +1009,18 @@ def test_missing_model_file_is_named(tmp_path):
     # Model files and files outside source/<comp>/database aren't checked
     assert sc.missing_model(m["candidates"][0]) is None
     assert sc.missing_model(tmp_path / "CustomerOrder-Cust.plsql") is None
+
+
+@live
+async def test_dateinterval_lookup_table_has_rowvalidfrom_and_rowvalidto(env, tmp_path):
+    sc, g = env
+    r = sc.new_entity("CExampleSize", "APPSRV", kind="lookup", validity="DateInterval", attributes=[
+        {"name": "SizeCode", "datatype": "TEXT(10)/UPPERCASE", "flags": "KMI-L"},
+        {"name": "Description", "datatype": "TEXT(100)", "flags": "AMIUL"},
+    ])
+    sc.write(r["path"], r["text"])
+    await _generate_clean(g, r["path"])
+    cre = next(tmp_path.rglob("CExampleSize.cre")).read_text("utf-8")
+    assert "'ROWVALIDFROM', 'DATE', 'Y'" in cre and "'ROWVALIDTO', 'DATE', 'Y'" in cre and "'ROWSTATE'" not in cre
+    seed = next(n for n in r["notes"] if ".ins" in n)
+    assert "ROWVERSION, ROWVALIDFROM, ROWVALIDTO) SELECT" in seed and "ROWSTATE" not in seed

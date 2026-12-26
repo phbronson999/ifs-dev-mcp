@@ -1410,9 +1410,11 @@ class Scaffold:
         notes += ["Next: generate it, then scaffold_cdb for the table script (Cust components don't deploy the .cre)."]
         if (kind or "").lower() == "lookup":
             cols = [_snake(a["name"]).upper() for a in _specs(attributes, [])[0] if not a.get("derived")]
+            # Active* validity: a ROWSTATE column. DateInterval: nullable ROWVALIDFROM and ROWVALIDTO
+            # instead (a generated .cre and Core's DeliveryControlCode and PcertRegulationCode agree).
             active = not validity or validity.startswith("Active")
-            notes.append(_seed_note(name, [(c, "...") for c in cols] + [("ROWVERSION", "1")]
-                                    + ([("ROWSTATE", "'Active'")] if active else [])))
+            validity_cols = [("ROWSTATE", "'Active'")] if active else [("ROWVALIDFROM", "NULL"), ("ROWVALIDTO", "NULL")]
+            notes.append(_seed_note(name, [(c, "...") for c in cols] + [("ROWVERSION", "1")] + validity_cols))
         notes += self._preference_notes("entity")
         return {"path": path, "text": text, "exists": exists, "notes": notes}
 

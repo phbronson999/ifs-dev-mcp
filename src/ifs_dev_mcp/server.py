@@ -21,7 +21,7 @@ from .codegen import Codegen, version_report
 from .depmap import Depmap, DepmapError
 from .docs import Docs
 from .examples import Examples, ExamplesError
-from .scaffold import Scaffold, ScaffoldError, attribute_xml, reference_xml
+from .scaffold import Scaffold, ScaffoldError, attribute_xml, reference_xml, use_pairs
 from .stdio import run_stdio
 
 settings = config.load()
@@ -46,7 +46,8 @@ How to work:
    read_doc for syntax and patterns, and `find_examples` to see a construct used in real
    Cust and Core files (copy the pattern, not proprietary code).
 2. Write or edit the Cust file in the workspace ({settings.cust}). Start new files from
-   `scaffold_cust_file`, and model XML from `scaffold_attribute` / `scaffold_reference`.
+   `scaffold_cust_file`, a whole new entity from `scaffold_entity`, and model XML from
+   `scaffold_attribute` / `scaffold_reference`.
 3. Run `validate` on it: IFS's own parser, syntax errors with line numbers. (`generate`
    also does this for .plsql/.plsvc/.views/.storage and stops if it finds errors.)
 4. Run `generate` (or `generate_diff`) on it: the files Developer Studio would produce
@@ -423,7 +424,7 @@ def scaffold_attribute(
     enumeration: str | None = None,
     boolean_values: list[str] | None = None,
     derived: bool = False,
-    public: bool = True,
+    public: bool | None = None,
     properties: dict[str, str] | None = None,
 ) -> str:
     """One <ATTRIBUTE> element for an .entity file, with every element in the order the
@@ -436,7 +437,10 @@ def scaffold_attribute(
     enumeration), BOOLEAN (needs boolean_values [true, false]), INTEGER, LONG_TEXT, ...
     `derived` for a value brought in by a reference (USE_DEFINITION) or computed in SQL
     (properties {"DB_SQL_IMPLEMENTATION": "..."}). `properties` are code generation
-    properties in UPPER_SNAKE, e.g. {"LABEL_TEXT": "Delivery Note"}.
+    properties in UPPER_SNAKE, e.g. {"LABEL_TEXT": "Delivery Note"}. `public` defaults to
+    true, and to false for keys (keys are never public). format LIST (an ENUMERATION or
+    LOOKUP holding several values) adds DB_TABLE_COLUMN_DECLARE_TYPE VARCHAR2(4000) unless
+    `properties` set it.
     """
     try:
         bv = tuple(boolean_values) if boolean_values else None
@@ -471,15 +475,69 @@ def scaffold_reference(
     target is in an optional component.
     """
     try:
-        use = None
-        if use_columns:
-            aliases = use_aliases or [""] * len(use_columns)
-            if len(aliases) != len(use_columns):
-                return "scaffold_reference: use_aliases needs one entry per use_columns entry"
-            use = [(c, a or None) for c, a in zip(use_columns, aliases)]
+        use = use_pairs(use_columns, use_aliases)
         return reference_xml(name, to_entity, keys, target_keys, use, delete_behaviour, parent, properties)
     except ScaffoldError as e:
         return f"scaffold_reference: {e}"
+
+
+@mcp.tool()
+async def scaffold_entity(
+    name: str,
+    component: str,
+    attributes: list[dict],
+    associations: list[dict] | None = None,
+    states: list[dict] | None = None,
+    kind: str = "normal",
+    properties: dict[str, str] | None = None,
+    validity: str | None = None,
+    write: bool = False,
+) -> str:
+    """A whole new Cust entity in one call: the complete -Cust.entity XML in the generator's
+    element order, with the same rules as scaffold_attribute / scaffold_reference. For a Core
+    entity, use scaffold_cust_file kind=entity and add only what you add instead.
+
+    `name`: the new entity (CExampleThing); `component`: its component (EXAMPLE). `kind`:
+    normal, or lookup (adds DB_IMPLEMENTATION lookup; attributes typed by it are
+    LOOKUP(<name>)). `properties`: entity-level code generation properties in UPPER_SNAKE.
+    `validity`: ActiveHiddenBlocked, ActiveBlocked, ActiveHidden or DateInterval.
+
+    `attributes`, keys first: {name, datatype, flags, length, precision, format, enumeration,
+    boolean_values, derived, public, properties}, as scaffold_attribute takes them.
+    `datatype` may be written as in the text syntax: TEXT(100), TEXT(5)/UPPERCASE, NUMBER,
+    ENUMERATION(CExampleStatus), LOOKUP(CExampleColor)/LIST. `flags` default A-IU-; KMI-L
+    for a key, K---- for a server-set key, P... for a parent key. Keys are never public.
+    A /LIST attribute gets DB_TABLE_COLUMN_DECLARE_TYPE VARCHAR2(4000) unless its properties
+    set one.
+
+    `associations` (references): {name, to_entity, keys, target_keys, use_columns,
+    use_aliases, delete_behaviour, parent, properties}, as scaffold_reference takes them;
+    keys must be attributes of this entity.
+
+    `states` (optional state machine): [{name, type, entry_actions, exit_actions,
+    transitions}]. The state named {start} is the initial state; type FINAL marks an end
+    state. A transition is {event, condition, do_action, to_state}; an action is a DO_ACTION
+    name or {condition, do_action}. Example: [{"name": "{start}", "transitions":
+    [{"to_state": "Planned"}]}, {"name": "Planned", "transitions": [{"event": "Release",
+    "to_state": "Released"}]}, {"name": "Released"}].
+
+    With write=True the file is written to <component>/model/<component>/ in the Cust
+    workspace (CRLF, no BOM); an existing file is never overwritten. Then `generate` it and
+    run scaffold_cdb for the table. The notes include the user's design preferences for
+    entities, if any.
+    """
+    try:
+        r = await asyncio.to_thread(scaffold.new_entity, name, component, attributes, associations, states, kind,
+                                    properties, validity)
+        if write and not r["exists"]:
+            await asyncio.to_thread(scaffold.write, r["path"], r["text"])
+            head = f"Wrote {r['path']}"
+        else:
+            head = f"File: {r['path']}" + (" (exists, not overwritten)" if r["exists"] else " (not written; write it there)")
+    except ScaffoldError as e:
+        return f"scaffold_entity: {e}"
+    notes = "\n".join(f"- {n}" for n in r["notes"])
+    return f"{head}\n{notes}\n\n{r['text']}"
 
 
 # ---------------------------------------------------------------------------------------

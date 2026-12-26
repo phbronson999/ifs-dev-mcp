@@ -519,7 +519,8 @@ def scaffold_reference(
     Each brought-in value needs a derived attribute with that name, unless it keys another
     reference. `delete_behaviour`: NOCHECK, CASCADE, CUSTOM, CUSTOMLIST, or omit for
     restricted. CUSTOM and CUSTOMLIST need `delete_custom` [check method, delete method]
-    (DELETE_BEHAVIOUR_CUSTOM; either may be empty, not both), methods of this entity's .plsql
+    (DELETE_BEHAVIOUR_CUSTOM; either may be empty, not both; a name ending in `___` is refused,
+    the methods must be public package methods), methods of this entity's .plsql
     that take the deleted target row's keys: CUSTOM as one key_list_ IN VARCHAR2, CUSTOMLIST
     one VARCHAR2 per key (scaffold_cust_file kind=plsql stubs them). `view_reference` for a
     `viewreference` (IS_VIEW_REFERENCE 1).

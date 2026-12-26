@@ -644,43 +644,43 @@ async def scaffold_entity_additions(
 def add_cust_attribute(entity: str, attribute: str, purpose: str, show_in_client: str = "") -> str:
     """Entity attribute through to the client: entity XML, .cdb, views, projection, client."""
     show = f"Show it in the client: {show_in_client}" if show_in_client.strip() else ""
-    return prompts.render("add-cust-attribute", entity=entity, attribute=attribute, purpose=purpose, show=show)
+    return prompts.render("add-cust-attribute", PREFERENCES, entity=entity, attribute=attribute, purpose=purpose, show=show)
 
 
 @mcp.prompt(name="new-cust-entity", title="Create a new Cust entity")
 def new_cust_entity(name: str, component: str, purpose: str) -> str:
-    """New entity with its enumerations, table script and optional business logic."""
-    return prompts.render("new-cust-entity", name=name, component=component.upper(), purpose=purpose)
+    """New entity with its enumerations (or lookups, per the value_lists preference), table script and optional business logic."""
+    return prompts.render("new-cust-entity", PREFERENCES, name=name, component=component.upper(), purpose=purpose)
 
 
 @mcp.prompt(name="extend-enumeration", title="Add values to an enumeration")
 def extend_enumeration(enumeration: str, values: str) -> str:
     """Add values to a Core or Cust enumeration and update the code that branches on them."""
-    return prompts.render("extend-enumeration", enumeration=enumeration, values=values)
+    return prompts.render("extend-enumeration", PREFERENCES, enumeration=enumeration, values=values)
 
 
 @mcp.prompt(name="override-plsql-method", title="Override a PL/SQL method")
 def override_plsql_method(unit: str, method: str, goal: str) -> str:
     """@Override a Core method in a -Cust.plsql with the exact signature and super()."""
-    return prompts.render("override-plsql-method", unit=unit, method=method, goal=goal)
+    return prompts.render("override-plsql-method", PREFERENCES, unit=unit, method=method, goal=goal)
 
 
 @mcp.prompt(name="add-cust-view-columns", title="Add columns to a Core view")
 def add_cust_view_columns(view: str, columns: str) -> str:
     """@Override VIEW in a -Cust.views file, listing only the new columns."""
-    return prompts.render("add-cust-view-columns", view=view, columns=columns)
+    return prompts.render("add-cust-view-columns", PREFERENCES, view=view, columns=columns)
 
 
 @mcp.prompt(name="override-projection-entity", title="Change an entity in a projection")
 def override_projection_entity(projection: str, entity: str, change: str) -> str:
     """@Override entity in a -Cust.projection: attributes, references, actions."""
-    return prompts.render("override-projection-entity", projection=projection, entity=entity, change=change)
+    return prompts.render("override-projection-entity", PREFERENCES, projection=projection, entity=entity, change=change)
 
 
 @mcp.prompt(name="new-client-page", title="Build a new page")
 def new_client_page(component: str, purpose: str) -> str:
-    """Projection, .plsvc and client for a new page."""
-    return prompts.render("new-client-page", component=component.upper(), purpose=purpose)
+    """Projection, .plsvc and client for a new page; with ui_structure = "fragments", a fragment included into an existing client and projection."""
+    return prompts.render("new-client-page", PREFERENCES, component=component.upper(), purpose=purpose)
 
 
 # ---------------------------------------------------------------------------------------

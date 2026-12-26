@@ -2,7 +2,8 @@
 
 The skills describe what IFS supports; a preference only chooses between valid options. Each
 preference goes with some skills: `read_skill` adds it to their SKILL.md, the server
-instructions list it, and the scaffolding tools for those file types mention it.
+instructions list it, the scaffolding tools for those file types mention it, and the prompts
+that name those skills list it. A named option can also change a prompt's steps (see prompts).
 
 A value is a named option of a known preference (`ui_structure = "fragments"`), a short rule in
 the user's own words, or a table `{ rule = "...", skills = [...] }` that picks the skills. A
@@ -70,6 +71,7 @@ class Preference:
     name: str
     rule: str
     skills: tuple[str, ...]  # empty: every IFS skill
+    option: str | None = None  # the named option chosen (fragments), if the value was one
 
     def applies_to(self, skill: str) -> bool:
         return skill in self.skills if self.skills else skill.startswith(IFS_SKILL_PREFIX)
@@ -95,8 +97,9 @@ def parse(raw: dict) -> tuple[list[Preference], list[str]]:
         else:
             problems.append(f"preferences.{name} must be a short rule (text) or a table with rule and skills")
             continue
+        option = rule.strip() if rule.strip() in options else None
         rule = options.get(rule.strip(), rule.strip())
-        prefs.append(Preference(name, rule, tuple(str(s) for s in skills)))
+        prefs.append(Preference(name, rule, tuple(str(s) for s in skills), option))
     return prefs, problems
 
 
@@ -133,11 +136,28 @@ def instructions_section(prefs: list[Preference]) -> str:
     lines = [
         "Design preferences (the user's, from the config). The skills describe what IFS supports;",
         "these choose between valid options. Follow them unless the user asks otherwise. read_skill",
-        "repeats them with the matching skills.",
+        "repeats them with the matching skills, and the prompts follow them.",
     ]
     for p in prefs:
         scope = ", ".join(p.skills) if p.skills else f"every IFS skill ({IFS_SKILL_PREFIX}*)"
         lines.append(f"- {p.name} ({scope}): {p.rule}")
+    return "\n".join(lines) + "\n"
+
+
+def prompt_section(prefs: list[Preference]) -> str:
+    """The section a prompt adds, before its rules."""
+    if not prefs:
+        return ""
+    lines = [
+        "",
+        "## The user's design preferences",
+        "",
+        "Set by the user in the ifs-dev-mcp config. They choose between valid designs; the steps above follow "
+        "the named options. Where a step still differs from a preference, follow the preference unless the "
+        "user asks otherwise.",
+        "",
+    ]
+    lines += [f"- **{p.name}**: {p.rule}" for p in prefs]
     return "\n".join(lines) + "\n"
 
 

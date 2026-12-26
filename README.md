@@ -123,7 +123,7 @@ Before letting the agent write into your project's `build\gen`, run with `gen_mo
 | Docs and skills | `search_docs`, `read_doc`, `list_skills`, `read_skill` (skills are also resources: `skill://<name>`; a skill ends with your [design preferences](#design-preferences) for it) |
 | Setup check | `status` |
 
-**Prompts** walk the agent through common Cust tasks step by step, naming the tools and skills to use: `add-cust-attribute`, `new-cust-entity`, `extend-enumeration`, `override-plsql-method`, `add-cust-view-columns`, `override-projection-entity`, `new-client-page`. In Claude Code they appear as slash commands, for example `/mcp__ifs-dev__add-cust-attribute`. They're Markdown templates in [src/ifs_dev_mcp/prompts/](src/ifs_dev_mcp/prompts/).
+**Prompts** walk the agent through common Cust tasks step by step, naming the tools and skills to use: `add-cust-attribute`, `new-cust-entity`, `extend-enumeration`, `override-plsql-method`, `add-cust-view-columns`, `override-projection-entity`, `new-client-page`. In Claude Code they appear as slash commands, for example `/mcp__ifs-dev__add-cust-attribute`. They're Markdown templates in [src/ifs_dev_mcp/prompts/](src/ifs_dev_mcp/prompts/), and they follow your [design preferences](#design-preferences).
 
 The loop the server teaches the agent: look up (`unit`, `find_examples`, docs, skills) → write the Cust file (start from `scaffold_cust_file`) → `validate` → `generate` or `generate_diff` and read the output → `findings` on the changed files.
 
@@ -145,6 +145,14 @@ history = "Date history lines MMDDYY, and put the newest entry first."
 ```
 
 A value is a named option or a short rule in your own words. Each preference goes with some skills: `read_skill` adds it to the end of their `SKILL.md`, the server instructions list it, and `scaffold_cust_file` and `scaffold_cdb` repeat it in their notes for those file types. `status` lists the preferences it read, and any it couldn't.
+
+The prompts list the preferences for the skills they use, and some named options change their steps:
+
+| Option | Prompt | Steps |
+|---|---|---|
+| `ui_structure = "fragments"` | `new-client-page` | A Cust fragment with the page, included into an existing client and its projection, instead of a new projection and client |
+| `value_lists = "lookups"` | `new-cust-entity`, `add-cust-attribute` | A lookup entity for a new list of values, instead of an enumeration |
+| `cdb = "per_entity"` | `new-cust-entity`, `add-cust-attribute` | A `.cdb` named for the entity change, instead of the feature's `.cdb` |
 
 | Name | Options | Skills |
 |---|---|---|

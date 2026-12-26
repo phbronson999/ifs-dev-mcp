@@ -79,6 +79,9 @@ def test_ui_structure_fragments_adds_a_fragment_to_an_existing_client():
     page = _render("new-client-page", {"ui_structure": "fragments"})
     assert "<!--" not in page and "Handling" not in page
     assert "include fragment <Name>;" in page and "`marble-fragment`" in page
+    check = next(ln for ln in page.splitlines() if ln.startswith("5. **Check it.**"))
+    assert "`generate` the projection and client that include the fragment" in check
+    assert "`generate` the fragment" not in check
     assert "- **ui_structure**: Prefer several fragments" in page
     assert page.index("## The user's design preferences") < page.index("## Rules for every step")
     assert "kind=projection name=<Name>Handling" in _render("new-client-page", {"ui_structure": "projections"})

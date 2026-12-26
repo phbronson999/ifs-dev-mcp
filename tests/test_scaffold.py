@@ -12,7 +12,7 @@ import pytest
 from ifs_dev_mcp import cdb, config
 from ifs_dev_mcp.codegen import Codegen
 from ifs_dev_mcp.scaffold import (Scaffold, ScaffoldError, _parents_first, _references, attribute_xml, entity_xml,
-                                  find_methods, parse_flags, parse_type, reference_xml)
+                                  find_methods, parse_flags, parse_type, reference_xml, use_pairs)
 
 S = config.load()
 LIVE = not [p for p in S.problems() if not p.startswith(("ifsdep", "index", "docs"))]
@@ -48,6 +48,36 @@ def test_reference_keys_list_only_when_names_differ():
     x = reference_xml("CSalesmanRef", "PersonInfo", ["SalesmanCode"], ["PersonId"], use=[("Name", "CSalesmanName")])
     assert "<KEYS_LIST>&quot;SalesmanCode-&gt;PersonId&quot;</KEYS_LIST>" in x
     assert "<COLUMN_ALIAS>CSalesmanName</COLUMN_ALIAS>" in x
+
+
+
+def test_reference_options_custom_delete_alias_view_reference_label():
+    x = reference_xml("CompanyRef", "Company", ["Company in ContractRef"], view_reference=True,
+                      delete_behaviour="customlist", delete_custom=["Check_Company_Delete__", ""],
+                      use=[("Name", "CompanyName", "Company Name")])
+    t = _tags(x)
+    assert t.index("<IS_VIEW_REFERENCE>") < t.index("<DELETE_BEHAVIOUR>") < t.index("<DELETE_BEHAVIOUR_CUSTOM>") < t.index("<TO_ENTITY>")
+    assert "<IS_VIEW_REFERENCE>1</IS_VIEW_REFERENCE>" in x
+    assert "<DELETE_BEHAVIOUR_CUSTOM>(Check_Company_Delete__,)</DELETE_BEHAVIOUR_CUSTOM>" in x
+    assert "<NAME>Company</NAME>\n               <REFERENCE_ALIAS>ContractRef</REFERENCE_ALIAS>" in x
+    assert "<COLUMN_ALIAS>CompanyName</COLUMN_ALIAS>\n               <NAME_OF_LABEL>&quot;Company Name&quot;</NAME_OF_LABEL>" in x
+    assert "<DELETE_BEHAVIOUR_CUSTOM>(,Remove_Things__)</DELETE_BEHAVIOUR_CUSTOM>" in reference_xml(
+        "SiteRef", "Site", ["Contract"], delete_behaviour="CUSTOM", delete_custom=["", "Remove_Things__"])
+    # the key's own name goes into DB_REFERENCE_KEYS, without "in OtherRef"
+    assert "&quot;Comp-&gt;Company&quot;" in reference_xml("CompanyRef", "Company", ["Comp in ContractRef"], ["Company"])
+    for kwargs, msg in [
+        ({"delete_behaviour": "CUSTOM"}, "needs delete_custom"),
+        ({"delete_behaviour": "CUSTOM", "delete_custom": ["", ""]}, "needs delete_custom"),
+        ({"delete_behaviour": "CUSTOM", "delete_custom": ["Check X"]}, "needs delete_custom"),
+        ({"delete_behaviour": "CUSTOM", "delete_custom": ["Check X", ""]}, "isn't a method name"),
+        ({"delete_behaviour": "NOCHECK", "delete_custom": ["Check__", ""]}, "goes with"),
+    ]:
+        with pytest.raises(ScaffoldError, match=msg):
+            reference_xml("SiteRef", "Site", ["Contract"], **kwargs)
+    with pytest.raises(ScaffoldError, match="OtherRef"):
+        reference_xml("SiteRef", "Site", ["Contract of SiteRef"])
+    with pytest.raises(ScaffoldError, match="use_labels needs one entry"):
+        use_pairs(["Name"], None, ["A", "B"])
 
 
 def _tags(x: str) -> list[str]:
@@ -140,6 +170,13 @@ def test_entity_xml_refuses_what_wont_generate():
             entity_xml("CExampleThing", "EXAMPLE", **kwargs)
     with pytest.raises(ScaffoldError, match="PascalCase"):
         entity_xml("c_example", "EXAMPLE", key)
+    company = {"name": "CompanyRef", "to_entity": "Company", "keys": ["Company in ContractRef"]}
+    for assocs, msg in [
+        ([company], "ContractRef isn't another of the associations"),
+        ([dict(SITE_REF, keys=["Contract"]), company], "needs ContractRef to bring in Company"),
+    ]:
+        with pytest.raises(ScaffoldError, match=msg):
+            entity_xml("CExampleThing", "EXAMPLE", THING, assocs)
     _, notes = entity_xml("CExampleThing", "EXAMPLE", key + [{"name": "Orphan", "datatype": "TEXT(5)", "flags": "A----",
                                                               "derived": True}])
     assert any("Orphan is derived" in n for n in notes), notes
@@ -609,6 +646,33 @@ async def test_scaffold_entity_generates_lookup_list_reference_and_states(env, t
         sc.new_entity("CustomerOrder", "ORDER", attrs)
     c = await sc.cdb("CExampleThing")
     assert "'COLORS', 'VARCHAR2(4000)'" in c["text"], c["text"]
+
+
+
+@live
+async def test_scaffold_entity_generates_reference_options(env):
+    """Custom delete behaviour, a key brought in by another reference (REFERENCE_ALIAS), a
+    viewreference and a use label all generate."""
+    sc, g = env
+    attrs = THING + [{"name": "CompanyName", "datatype": "TEXT(100)", "flags": "A----", "derived": True}]
+    assocs = [
+        dict(SITE_REF, use_columns=["Description", "Company"], use_aliases=["ContractDesc", ""],
+             use_labels=["Site Description", ""], delete_behaviour="CUSTOMLIST",
+             delete_custom=["Check_Site_Delete__", ""]),
+        {"name": "CompanyRef", "to_entity": "Company", "keys": ["Company in ContractRef"], "view_reference": True,
+         "use_columns": ["Name"], "use_aliases": ["CompanyName"]},
+    ]
+    r = sc.new_entity("CExampleThing", "APPSRV", attrs, assocs)
+    assert not any("brings in" in n or "derived" in n for n in r["notes"]), r["notes"]
+    sc.write(r["path"], r["text"])
+    await _generate_clean(g, r["path"])
+    gen = sc.s.gen_root / "db" / "appsrv" / "database" / "appsrv"
+    views = (gen / "CExampleThing-Base.views").read_text("utf-8")
+    assert "Site/CUSTOMLIST=(Check_Site_Delete__,)" in views, views  # DELETE_BEHAVIOUR_CUSTOM
+    assert "Prompt     = 'Site Description'" in views, views  # NAME_OF_LABEL
+    base = (gen / "CExampleThing-Base.plsql").read_text("utf-8")
+    assert "Company_API.Get_Name(Site_API.Get_Company(contract))" in base  # Company in ContractRef
+    assert "Site_API.Exist" in base and "Company_API.Exist" not in base  # a viewreference isn't checked
 
 
 @live

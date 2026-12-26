@@ -568,6 +568,17 @@ def _split_params(text: str) -> list[str]:
     return [p.strip().split()[0] for p in out if p.strip()]
 
 
+def _code(line: str) -> str:
+    """A PL/SQL line without its trailing -- comment (a -- inside a string literal stays)."""
+    quoted = False
+    for i, ch in enumerate(line):
+        if ch == "'":
+            quoted = not quoted
+        elif not quoted and line.startswith("--", i):
+            return line[:i]
+    return line
+
+
 def find_methods(text: str, name: str | None, specs: bool = False) -> list[Method]:
     """Declarations (with bodies) of `name` in PL/SQL source; every method when `name` is None.
     With `specs`, declarations without a body (`PROCEDURE X (...);`) too, with body=False."""
@@ -581,20 +592,23 @@ def find_methods(text: str, name: str | None, specs: bool = False) -> list[Metho
         sig_lines = []
         body = True
         for ln in lines[start:start + 80]:
-            if re.match(r"^\s*(IS|AS)\b", ln, re.I):
+            code = _code(ln)  # trailing comments can hold IS, ';' or parentheses
+            if re.match(r"^\s*(IS|AS)\b", code, re.I):
                 break
-            stripped = re.sub(r"\s+(IS|AS)\s*$", "", ln, flags=re.I)
-            sig_lines.append(stripped.rstrip())
-            if stripped != ln:  # 'RETURN x IS' on one line
+            stripped = re.sub(r"\s+(IS|AS)\s*$", "", code, flags=re.I)
+            if stripped != code:  # 'RETURN x IS' on one line
+                sig_lines.append(stripped.rstrip())
                 break
-            if ln.rstrip().endswith(";"):  # a spec, not a body
+            if code.rstrip().endswith(";"):  # a spec, not a body
                 body = False
-                sig_lines[-1] = sig_lines[-1][:-1].rstrip()
+                sig_lines.append(code.rstrip()[:-1].rstrip())
                 break
+            sig_lines.append(ln.rstrip())
         if not sig_lines or (not body and not specs):
             continue
         sig = "\n".join(sig_lines)
-        inner = sig[sig.find("(") + 1: sig.rfind(")")] if "(" in sig.split("RETURN")[0] else ""
+        code = "\n".join(_code(ln) for ln in sig_lines)
+        inner = code[code.find("(") + 1: code.rfind(")")] if "(" in code.split("RETURN")[0] else ""
         section = next((t for i, t in reversed(marks) if i < start), None)
         out.append(Method(m.group(2), sig, _split_params(inner), m.group(1).upper() == "FUNCTION", section, start + 1,
                           body))
@@ -632,7 +646,8 @@ def override_stub(m: Method) -> str:
 
 def implementation_stub(m: Method) -> str:
     """A body for a method the generated base declares without one (no @Override: nothing below
-    it to call)."""
+    it to call). It copies the base declaration; the generator writes the .apy's declaration
+    from this body, so a different parameter mode (Core sometimes takes rec_ IN) generates too."""
     body = "   RETURN NULL;" if m.is_function else "   NULL;"
     return "\n".join([m.signature, "IS", "BEGIN", body, f"END {m.name};"])
 

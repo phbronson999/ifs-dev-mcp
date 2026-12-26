@@ -269,6 +269,11 @@ def reference_xml(
         bad = [m for m in delete_custom if m.strip() and not _METHOD_NAME.fullmatch(m.strip())]
         if bad:
             raise ScaffoldError(f"delete_custom: {', '.join(bad)} isn't a method name")
+        private = [m.strip() for m in delete_custom if m.strip().endswith("___")]
+        if private:
+            raise ScaffoldError(f"delete_custom: {', '.join(private)} ends in ___ (an implementation method). "
+                                "The methods must be public package methods (declared in the package spec, "
+                                "e.g. ending in __ or none); Reference_SYS refuses anything else")
         custom = f"({delete_custom[0].strip()},{delete_custom[1].strip()})"
     elif delete_custom:
         raise ScaffoldError("delete_custom goes with delete_behaviour CUSTOM or CUSTOMLIST")

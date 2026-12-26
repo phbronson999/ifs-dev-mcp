@@ -73,6 +73,8 @@ def test_reference_options_custom_delete_alias_view_reference_label():
         ({"delete_behaviour": "CUSTOM", "delete_custom": ["Check X"]}, "needs delete_custom"),
         ({"delete_behaviour": "CUSTOM", "delete_custom": ["Check X", ""]}, "isn't a method name"),
         ({"delete_behaviour": "NOCHECK", "delete_custom": ["Check__", ""]}, "goes with"),
+        ({"delete_behaviour": "CUSTOM", "delete_custom": ["Check_Site_Delete___", ""]}, "ends in ___"),
+        ({"delete_behaviour": "CUSTOMLIST", "delete_custom": ["", "Remove_Things___"]}, "ends in ___"),
     ]:
         with pytest.raises(ScaffoldError, match=msg):
             reference_xml("SiteRef", "Site", ["Contract"], **kwargs)

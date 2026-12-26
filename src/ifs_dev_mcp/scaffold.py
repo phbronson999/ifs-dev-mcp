@@ -33,7 +33,8 @@ from .coreview import core_view
 
 MODEL_KINDS = ("entity", "enumeration", "utility", "projection", "client", "fragment")
 SOURCE_KINDS = ("plsql", "plsvc", "views", "storage")
-KINDS = ("entity", "enumeration", "lookup", "utility", "plsql", "plsvc", "views", "storage", "projection", "client")
+KINDS = ("entity", "enumeration", "lookup", "utility", "plsql", "plsvc", "views", "storage", "projection", "client",
+         "fragment")
 # The model file a -Cust source file belongs to (checked against a real 25R1 workspace).
 SOURCE_MODELS = {"plsql": ("entity", "utility"), "views": ("entity", "utility"),
                  "storage": ("entity", "utility"), "plsvc": ("projection", "fragment")}
@@ -62,6 +63,7 @@ CLIENT_SECTIONS = [
     "DIALOGS", "SINGLETONS", "CHARTS", "CALENDERS", "SHEETS", "STATE INDICATORS", "TREES", "PLUGINS",
     "IMAGE VIEWERS",
 ]
+FRAGMENT_SECTIONS = ["FRAGMENTS", "CLIENT FRAGMENTS", "PROJECTION FRAGMENTS"]
 DATATYPES = ("TEXT", "NUMBER", "DATE", "TIMESTAMP", "TIME", "ENUMERATION", "LOOKUP", "BOOLEAN",
              "INTEGER", "LONG_TEXT", "BINARY", "ALPHA", "IDENTITY")
 # A /LIST column holds several delimited values; without a declare type the generator sizes it
@@ -998,13 +1000,13 @@ class Scaffold:
 
     def _resolve(self, kind: str, name: str, component: str | None) -> tuple[str, Path | None, str]:
         """(component, Core model the file extends or None, model kind)."""
-        model_kind = {"plsql": None, "views": "entity", "storage": "entity", "plsvc": "projection",
+        model_kind = {"plsql": None, "views": "entity", "storage": "entity", "plsvc": None,
                       "lookup": "entity"}.get(kind, kind)
         core = None
         if model_kind:
             core = self.core_model(name, model_kind)
-        else:  # .plsql belongs to an entity or a utility
-            for mk in ("entity", "utility"):
+        else:  # .plsql belongs to an entity or a utility, .plsvc to a projection or a fragment
+            for mk in SOURCE_MODELS[kind]:
                 core = self.core_model(name, mk)
                 if core:
                     model_kind = mk
@@ -1013,19 +1015,17 @@ class Scaffold:
             comp = self._component_of(core)
             if component and component.upper() != comp:
                 raise ScaffoldError(f"{name} is a Core {model_kind} in {comp}, not {component.upper()}")
-            return comp, core, model_kind or "entity"
+            return comp, core, model_kind
         if not component:
             component = self._workspace_component(name, SOURCE_MODELS.get(kind, (model_kind,)))
         if not component:
             raise ScaffoldError(
-                f"no Core {model_kind or 'entity/utility'} named {name}: for a new Cust unit, give component"
+                f"no Core {model_kind or '/'.join(SOURCE_MODELS[kind])} named {name}: for a new Cust unit, give component"
             )
-        if kind == "plsql":  # new Cust entity or utility: look in the workspace
-            for mk in ("entity", "utility"):
-                if self._cust_path(component, name, mk).is_file():
-                    model_kind = mk
-                    break
-        return component.upper(), None, model_kind or "entity"
+        if not model_kind:  # a new Cust unit: its model file in the workspace says which kind
+            model_kind = next((mk for mk in SOURCE_MODELS[kind] if self._cust_path(component, name, mk).is_file()),
+                              SOURCE_MODELS[kind][0])
+        return component.upper(), None, model_kind
 
     # -- reference generation (signatures of generated methods) --
 
@@ -1147,8 +1147,9 @@ class Scaffold:
             text, more = await self._plsql(name, comp, core, model_kind, overrides or [], path)
             notes += more
         elif kind == "plsvc":
-            text = "\n".join([*_history_header(f"Logical unit: {name}", comp, self.s.sign), "", "layer Cust;", "", ""])
-            notes.append("Implement projection actions/functions as <Name_In_Words>___ (see the marble-plsql skill).")
+            unit = f"Fragment:     {name}" if model_kind == "fragment" else f"Logical unit: {name}"
+            text = "\n".join([*_history_header(unit, comp, self.s.sign), "", "layer Cust;", "", ""])
+            notes.append(f"Implement the {model_kind}'s actions/functions as <Name_In_Words>___ (see the marble-plsql skill).")
         elif kind in ("views", "storage"):
             secs = (["COMMON COLUMN DEFINITIONS", "PUBLIC VIEW DEFINITIONS", "PRIVATE VIEW DEFINITIONS"]
                     if kind == "views" else ["TABLE DEFINITIONS", "OTHER DEFINITIONS"])
@@ -1158,6 +1159,10 @@ class Scaffold:
             text = "\n".join([*_history_header(f"Logical unit: {name}", comp, self.s.sign), "", "layer Cust;", "", *body])
         elif kind == "projection":
             text = self._marble("projection", name, comp, core, PROJECTION_SECTIONS, None)
+        elif kind == "fragment":
+            text = self._marble("fragment", name, comp, core, FRAGMENT_SECTIONS, None)
+            notes.append(f"Add `include fragment {name};` to both the client and the projection that use it: each takes "
+                         "only its own section (marble-fragment skill).")
         else:  # client
             text = self._marble("client", name, comp, core, CLIENT_SECTIONS, projection)
         if kind in SOURCE_KINDS and not self.s.sign.strip():
@@ -1169,11 +1174,13 @@ class Scaffold:
         if kind in SOURCE_KINDS:
             # The generator only takes Cust source whose unit has a -Cust model file in the
             # workspace (true of every -Cust.plsql in a real 25R1 workspace).
-            mk = "projection" if kind == "plsvc" else model_kind
+            mk = model_kind
             cpath = self._cust_path(comp, name, mk)
             if not cpath.is_file():
                 if mk == "projection":
                     ctext = self._marble("projection", name, comp, core, PROJECTION_SECTIONS, None)
+                elif mk == "fragment":
+                    ctext = self._marble("fragment", name, comp, core, FRAGMENT_SECTIONS, None)
                 elif core is None:  # a new Cust unit: its model file comes first
                     ctext = None
                 elif mk == "utility":
@@ -1340,6 +1347,7 @@ class Scaffold:
                 text = {"entity": lambda: self._entity(name, C, extends=True),
                         "utility": lambda: self._utility(name, C),
                         "projection": lambda: self._marble("projection", name, C, core, PROJECTION_SECTIONS, None),
+                        "fragment": lambda: self._marble("fragment", name, C, core, FRAGMENT_SECTIONS, None),
                         }.get(mk, lambda: None)()
                 return {"path": path, "text": text, "candidates": [path]}
         return {"path": None, "text": None, "candidates": candidates}

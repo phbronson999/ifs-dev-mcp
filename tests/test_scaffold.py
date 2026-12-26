@@ -256,7 +256,7 @@ async def test_new_entity_enumeration_and_utility(env):
     p = await sc.file("plsql", "CExampleThing", component="APPSRV",
                       overrides=["Insert___", "Check_Update___", "Check_Delete___"])
     assert p["text"].count("@Override") == 3, p["notes"]
-    assert all("generated" in n for n in p["notes"]), p["notes"]
+    assert sum("signature copied from generated" in n for n in p["notes"]) == 3, p["notes"]
     _write(sc, p)
     await _generate_clean(g, p["path"])
 

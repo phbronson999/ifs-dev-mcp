@@ -133,7 +133,7 @@ The scaffolding tools write the skeletons the agent starts from. Each entry is o
 
 - **`scaffold_cust_file`**: a new file of one kind (entity, enumeration, lookup, utility, plsql, plsvc, views, storage, projection, client, fragment) with its path, header and sections.
   - A plsvc belongs to the projection or fragment of its name.
-  - A lookup is a new lookup entity skeleton (text key, `ClientValue`, `SeqNo`, validity `ActiveHiddenBlocked`) with a note on seeding its values in a `.ins`.
+  - A lookup is a new lookup entity skeleton (text key, `ClientValue`, `SeqNo`, validity `ActiveHiddenBlocked`) with a note on seeding its values in a `.ins`. The validity columns (`ROWSTATE`, or `ROWVALIDFROM`/`ROWVALIDTO` for `DateInterval`) are generated from the validity and are never declared as attributes; this applies to `scaffold_entity` lookups too.
   - It makes `-Cust` extensions of Core units or new Cust units; the component comes from their `-Cust` model file once it is in the workspace.
   - plsql `@Override` stubs have the exact signature from Core or IFS's generated base. For a new Cust entity that is its own generated base, plus bodies for the methods that base declares without one, such as state-machine actions. For an entity, it stubs the check and delete methods its `CUSTOM`/`CUSTOMLIST` references name, with the parameters Reference_SYS passes.
   - It also gives the `-Cust` model file the generator needs alongside Cust source.

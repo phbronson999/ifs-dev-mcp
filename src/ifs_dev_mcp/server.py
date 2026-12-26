@@ -354,7 +354,8 @@ async def scaffold_cust_file(
     FRAGMENTS sections; a plsvc belongs to the projection or fragment of that name (its
     -Cust model file is offered alongside when missing). lookup is a new lookup entity (a user-editable value list): a text key,
     ClientValue and SeqNo, validity ActiveHiddenBlocked, with a note on seeding its values
-    in a .ins. When the user's value_lists preference is "lookups", kind=enumeration for a
+    in a .ins. The validity columns (ROWSTATE, or ROWVALIDFROM and ROWVALIDTO for
+    DateInterval) are generated from the validity; never declare them as attributes. When the user's value_lists preference is "lookups", kind=enumeration for a
     new Cust enumeration writes a lookup instead; pass force_enumeration=True only when the
     user asked for an enumeration or there is a concrete reason for one.
     `name`: the unit (CustomerOrder, CExampleThing), without -Cust. If Core has a unit of that
@@ -562,7 +563,8 @@ async def scaffold_entity(
     and validity scaffold_cust_file kind=lookup writes (DB_IMPLEMENTATION lookup,
     DB_OBJVERSION_STYLE number, DB_SORT_COLUMN SEQ_NO with a SeqNo attribute, validity
     ActiveHiddenBlocked unless given) and a note on seeding its values in a .ins. `properties`: entity-level code generation properties in UPPER_SNAKE.
-    `validity`: ActiveHiddenBlocked, ActiveBlocked, ActiveHidden or DateInterval.
+    `validity`: ActiveHiddenBlocked, ActiveBlocked, ActiveHidden or DateInterval. The validity columns (ROWSTATE, or ROWVALIDFROM and ROWVALIDTO for
+    DateInterval) are generated from the validity; never declare them as attributes.
 
     `attributes`, keys first: {name, datatype, flags, length, precision, format, enumeration,
     boolean_values, derived, public, properties}, as scaffold_attribute takes them.

@@ -350,7 +350,11 @@ async def scaffold_cust_file(
     new Cust unit. For plsql, `overrides` lists methods to override (e.g. Check_Insert___,
     Insert___): each stub copies the exact signature from the layer below (Core source, or
     IFS's generated base, which may take a few seconds to produce the first time) with
-    @Override and super(...), placed in the right section. `projection` names the projection
+    @Override and super(...), placed in the right section. For a new Cust entity the layer
+    below is its own generated base, so generate its -Cust.entity first; the stub also
+    includes bodies (no @Override) for every method that base declares without one
+    (state-machine actions and conditions, custom reference checks), which the -Cust.plsql
+    must implement. `projection` names the projection
     of a new client. With write=True the file is written to the Cust workspace (CRLF, no
     BOM) if it doesn't exist yet; otherwise the content is returned for you to write. History
     lines are signed with the `sign` setting (the placeholder SIGN when it isn't set).

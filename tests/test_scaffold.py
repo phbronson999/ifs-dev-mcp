@@ -4,6 +4,7 @@ Unit tests for the XML snippets run everywhere; the generation tests need the co
 JAR, Java and Core, and use a temporary workspace (the real one is never touched).
 """
 import dataclasses
+import os
 import re
 
 import pytest
@@ -162,6 +163,92 @@ END Get_It___;
     assert m.params == ["a_", "b_"] and m.is_function
     assert m.section == "LU SPECIFIC IMPLEMENTATION METHODS"
     assert find_methods(src, "Spec___") == []  # declarations without a body are skipped
+    [s] = find_methods(src, "Spec___", specs=True)
+    assert not s.body and s.signature == "PROCEDURE Spec___ (a_ IN VARCHAR2 )" and s.params == ["a_"]
+
+
+CUST_BASE = """-------------------- BASE METHODS -------------------------------------------
+
+PROCEDURE Forward___ (
+   a_ IN VARCHAR2 );
+
+PROCEDURE Insert___ (
+   objid_      OUT    VARCHAR2,
+   newrec_     IN OUT c_example_thing_tab%ROWTYPE,
+   attr_       IN OUT VARCHAR2 )
+IS
+BEGIN
+   Forward___(attr_);
+END Insert___;
+
+PROCEDURE Forward___ (
+   a_ IN VARCHAR2 )
+IS
+BEGIN
+   NULL;
+END Forward___;
+
+-------------------- FINITE STATE MACHINE -----------------------------------
+
+-- Enter_Open___
+--    Execute the EnterOpen action within the finite state machine.
+PROCEDURE Enter_Open___ (
+   rec_  IN OUT c_example_thing_tab%ROWTYPE,
+   attr_ IN OUT VARCHAR2 );
+
+
+-- Is_Ready___
+--    Evaluates the IsReady condition within the finite state machine.
+FUNCTION Is_Ready___ (
+   rec_  IN     c_example_thing_tab%ROWTYPE ) RETURN BOOLEAN;
+"""
+
+
+async def test_cust_only_entity_signatures_come_from_its_generated_base(tmp_path):
+    ws = tmp_path / "workspace"
+    s = dataclasses.replace(S, core=str(tmp_path / "no-core"), cust=str(ws), shadow_dir=str(tmp_path / "shadow"),
+                            gen_mode="shadow")
+    sc = Scaffold(s)
+    model = ws / "appsrv" / "model" / "appsrv" / "CExampleThing-Cust.entity"
+    model.parent.mkdir(parents=True)
+    model.write_text("<ENTITY/>")
+
+    # Not generated yet: say so, instead of "check the name"
+    r = await sc.file("plsql", "CExampleThing", component="APPSRV", overrides=["Insert___"])
+    assert "CExampleThing-Base.plsql isn't generated yet: run generate on CExampleThing-Cust.entity first" in r["notes"][0]
+    assert "@Override" not in r["text"]
+    r = await sc.file("plsql", "CExampleThing", component="APPSRV")
+    assert any("isn't generated yet" in n for n in r["notes"]), r["notes"]
+
+    base = s.gen_root / "db" / "appsrv" / "database" / "appsrv" / "CExampleThing-Base.plsql"
+    base.parent.mkdir(parents=True)
+    base.write_text(CUST_BASE)
+    r = await sc.file("plsql", "CExampleThing", component="APPSRV", overrides=["Insert___", "Enter_Open___"])
+    text, notes = r["text"], "\n".join(r["notes"])
+    assert "@Override\nPROCEDURE Insert___ (" in text and "   super(objid_, newrec_, attr_);" in text
+    assert f"Insert___: signature copied from generated {base}:" in notes
+    # Declared without a body: implemented, not overridden
+    assert "@Override\nPROCEDURE Enter_Open___" not in text
+    assert "PROCEDURE Enter_Open___ (\n   rec_  IN OUT c_example_thing_tab%ROWTYPE,\n   attr_ IN OUT VARCHAR2 )\nIS\nBEGIN\n   NULL;\nEND Enter_Open___;" in text
+    assert "Enter_Open___: declared without a body" in notes
+    # The other body-less declaration is added without being asked; a forward declaration isn't
+    assert "RETURN BOOLEAN\nIS\nBEGIN\n   RETURN NULL;\nEND Is_Ready___;" in text and "Is_Ready___ without a body" in notes
+    assert text.count("Enter_Open___ (") == 1 and "Forward___" not in text
+    impl = text.index("LU SPECIFIC IMPLEMENTATION METHODS")
+    assert impl < text.index("PROCEDURE Insert___") and impl < text.index("FUNCTION Is_Ready___")
+    assert text.index("FUNCTION Is_Ready___") < text.index("LU SPECIFIC PRIVATE METHODS")
+
+    # Already implemented in the workspace file: not added again
+    path = r["path"]
+    path.parent.mkdir(parents=True)
+    path.write_text(text)
+    r = await sc.file("plsql", "CExampleThing", component="APPSRV", overrides=["Check_Delete___"])
+    assert "Is_Ready___" not in r["text"] and "Enter_Open___" not in r["text"]
+    # Unknown method: check the name, or regenerate if the base is older than the model
+    assert "Check_Delete___: not found in Core or the generated base" in "\n".join(r["notes"]), r["notes"]
+    os.utime(base, (1, 1))
+    r = await sc.file("plsql", "CExampleThing", component="APPSRV", overrides=["Check_Delete___"])
+    assert "which is older than CExampleThing-Cust.entity: run generate" in "\n".join(r["notes"]), r["notes"]
 
 
 async def test_history_line_uses_the_configured_sign(tmp_path):
@@ -262,6 +349,14 @@ async def test_new_entity_enumeration_and_utility(env):
     sc.write(r["path"], _insert(r["text"], "</ENTITY>", body))
     await _generate_clean(g, r["path"])
 
+    # Override stubs for a new Cust entity come from its own generated base.
+    p = await sc.file("plsql", "CExampleThing", component="APPSRV",
+                      overrides=["Insert___", "Check_Update___", "Check_Delete___"])
+    assert p["text"].count("@Override") == 3, p["notes"]
+    assert sum("signature copied from generated" in n for n in p["notes"]) == 3, p["notes"]
+    _write(sc, p)
+    await _generate_clean(g, p["path"])
+
     # A new entity's .cdb is its whole table, with keys.
     c = await sc.cdb("CExampleThing")
     text = c["text"]
@@ -339,6 +434,14 @@ async def test_scaffold_entity_generates_lookup_list_reference_and_states(env, t
     assert rec.lower().count("thing_no ") == 1, rec  # the key isn't added twice
     base = (gen / "CExampleThing-Base.plsql").read_text("utf-8")
     assert "Finite_State_Machine___" in base and "Site_API.Exist" in base
+
+    # The state machine's action and condition are declared without a body: the plsql
+    # scaffold implements them unasked.
+    p = await sc.file("plsql", "CExampleThing", component="APPSRV")
+    assert "\nPROCEDURE Notify_Planner___ (" in p["text"] and "\nFUNCTION Is_Complete___ (" in p["text"], p["notes"]
+    assert "@Override" not in p["text"]
+    sc.write(p["path"], p["text"])
+    await _generate_clean(g, p["path"])
 
     # It never replaces a file, and it won't redo a Core entity.
     again = sc.new_entity("CExampleThing", "APPSRV", attrs)

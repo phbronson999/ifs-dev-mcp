@@ -448,6 +448,82 @@ def states_xml(states: list[dict], indent: str = "   ") -> list[str]:
     return out
 
 
+def _specs(attributes: list[dict] | None, associations: list[dict] | None) -> tuple[list[dict], list[dict]]:
+    attrs = [_spec("attribute", a, ATTRIBUTE_KEYS, ("name", "datatype")) for a in attributes or []]
+    assocs = [_spec("association", a, ASSOCIATION_KEYS, ("name", "to_entity", "keys")) for a in associations or []]
+    for what, items in (("attribute", attrs), ("association", assocs)):
+        seen = [i["name"].lower() for i in items]
+        dupes = sorted({i["name"] for i in items if seen.count(i["name"].lower()) > 1})
+        if dupes:
+            raise ScaffoldError(f"{what} {', '.join(dupes)} is listed more than once")
+    return attrs, assocs
+
+
+def _attributes_xml(attrs: list[dict]) -> list[str]:
+    out = []
+    for a in attrs:
+        try:
+            out.append(_attribute(a))
+        except ScaffoldError as e:
+            raise ScaffoldError(f"attribute {a['name']}: {e}") from None
+    return out
+
+
+def _associations_xml(assocs: list[dict], declared: set[str], known_refs: set[str],
+                      notes: list[str]) -> tuple[list[str], set[str]]:
+    """The associations' XML, with their keys checked: each key is one of `declared`, or 'Attr in
+    OtherRef' for a value another of `assocs` brings in without an alias (or one of `known_refs`,
+    references the entity already has). Notes values brought in that no attribute holds.
+    Returns (XML blocks, the names of the values brought in)."""
+    assoc_xml, used = [], set()
+    by_name = {a["name"]: a for a in assocs}
+    via_ref: set[str] = set()  # unaliased use columns that key another reference (Attr in OtherRef)
+    for a in assocs:
+        try:
+            parsed = [parse_key(k) for k in a["keys"]]
+        except ScaffoldError as e:
+            raise ScaffoldError(f"association {a['name']}: {e}") from None
+        missing = [k for k, ref in parsed if not ref and k not in declared]
+        if missing:
+            raise ScaffoldError(f"association {a['name']}: key {', '.join(missing)} isn't one of the attributes")
+        for k, ref in parsed:
+            if not ref:
+                continue
+            other = by_name.get(ref)
+            if not other and ref in known_refs and ref != a["name"]:
+                continue
+            if not other or other is a:
+                raise ScaffoldError(f"association {a['name']}: key {k} in {ref}, but {ref} isn't another of the associations")
+            cols, aliases = other.get("use_columns") or [], other.get("use_aliases") or []
+            plain = [c for i, c in enumerate(cols) if not (aliases[i] if i < len(aliases) else "")]
+            if k not in plain:
+                raise ScaffoldError(f"association {a['name']}: key {k} in {ref} needs {ref} to bring in {k} "
+                                    "(use_columns, with no alias)")
+            via_ref.add(k)
+    for a in assocs:
+        try:
+            use = use_pairs(a.get("use_columns"), a.get("use_aliases"), a.get("use_labels"))
+            assoc_xml.append(reference_xml(a["name"], a["to_entity"], a["keys"], a.get("target_keys"), use,
+                                           a.get("delete_behaviour"), bool(a.get("parent")), a.get("properties"),
+                                           view_reference=bool(a.get("view_reference")),
+                                           delete_custom=a.get("delete_custom")))
+        except ScaffoldError as e:
+            raise ScaffoldError(f"association {a['name']}: {e}") from None
+        for col, alias, _ in use or []:
+            used.add(alias or col)
+            keys_other = not alias and col in via_ref
+            if (alias or col) not in declared and not keys_other:
+                notes.append(f"{a['name']} brings in {alias or col}, but there's no derived attribute of that name to hold it.")
+    return assoc_xml, used
+
+
+def _derived_notes(attrs: list[dict], used: set[str], notes: list[str]) -> None:
+    for a in attrs:
+        if a.get("derived") and a["name"] not in used and "DB_SQL_IMPLEMENTATION" not in (a.get("properties") or {}):
+            notes.append(f"{a['name']} is derived but nothing provides its value: add a use_columns entry on a "
+                         "reference, or properties {\"DB_SQL_IMPLEMENTATION\": \"...\"}.")
+
+
 def entity_xml(
     name: str,
     component: str,
@@ -472,66 +548,13 @@ def entity_xml(
     if not attributes:
         raise ScaffoldError("a new entity needs attributes, starting with its key (flags KMI-L, or K---- for a server-set key)")
     notes: list[str] = []
-    attrs = [_spec("attribute", a, ATTRIBUTE_KEYS, ("name", "datatype")) for a in attributes]
-    assocs = [_spec("association", a, ASSOCIATION_KEYS, ("name", "to_entity", "keys")) for a in associations or []]
-    for what, items in (("attribute", attrs), ("association", assocs)):
-        seen = [i["name"].lower() for i in items]
-        dupes = sorted({i["name"] for i in items if seen.count(i["name"].lower()) > 1})
-        if dupes:
-            raise ScaffoldError(f"{what} {', '.join(dupes)} is listed more than once")
-
-    attr_xml = []
-    for a in attrs:
-        try:
-            attr_xml.append(_attribute(a))
-        except ScaffoldError as e:
-            raise ScaffoldError(f"attribute {a['name']}: {e}") from None
+    attrs, assocs = _specs(attributes, associations)
+    attr_xml = _attributes_xml(attrs)
     flags = {a["name"]: parse_flags(a.get("flags") or "A-IU-") for a in attrs}
     if not any(f["IS_PRIMARY_KEY"] for f in flags.values()):
         raise ScaffoldError("a new entity needs a key attribute (flags KMI-L, or K---- for a server-set key; P... for a parent key)")
-    declared = {a["name"] for a in attrs}
-
-    assoc_xml, used = [], set()
-    by_name = {a["name"]: a for a in assocs}
-    via_ref: set[str] = set()  # unaliased use columns that key another reference (Attr in OtherRef)
-    for a in assocs:
-        try:
-            parsed = [parse_key(k) for k in a["keys"]]
-        except ScaffoldError as e:
-            raise ScaffoldError(f"association {a['name']}: {e}") from None
-        missing = [k for k, ref in parsed if not ref and k not in declared]
-        if missing:
-            raise ScaffoldError(f"association {a['name']}: key {', '.join(missing)} isn't one of the attributes")
-        for k, ref in parsed:
-            if not ref:
-                continue
-            other = by_name.get(ref)
-            if not other or other is a:
-                raise ScaffoldError(f"association {a['name']}: key {k} in {ref}, but {ref} isn't another of the associations")
-            cols, aliases = other.get("use_columns") or [], other.get("use_aliases") or []
-            plain = [c for i, c in enumerate(cols) if not (aliases[i] if i < len(aliases) else "")]
-            if k not in plain:
-                raise ScaffoldError(f"association {a['name']}: key {k} in {ref} needs {ref} to bring in {k} "
-                                    "(use_columns, with no alias)")
-            via_ref.add(k)
-    for a in assocs:
-        try:
-            use = use_pairs(a.get("use_columns"), a.get("use_aliases"), a.get("use_labels"))
-            assoc_xml.append(reference_xml(a["name"], a["to_entity"], a["keys"], a.get("target_keys"), use,
-                                           a.get("delete_behaviour"), bool(a.get("parent")), a.get("properties"),
-                                           view_reference=bool(a.get("view_reference")),
-                                           delete_custom=a.get("delete_custom")))
-        except ScaffoldError as e:
-            raise ScaffoldError(f"association {a['name']}: {e}") from None
-        for col, alias, _ in use or []:
-            used.add(alias or col)
-            keys_other = not alias and col in via_ref
-            if (alias or col) not in declared and not keys_other:
-                notes.append(f"{a['name']} brings in {alias or col}, but there's no derived attribute of that name to hold it.")
-    for a in attrs:
-        if a.get("derived") and a["name"] not in used and "DB_SQL_IMPLEMENTATION" not in (a.get("properties") or {}):
-            notes.append(f"{a['name']} is derived but nothing provides its value: add a use_columns entry on a "
-                         "reference, or properties {\"DB_SQL_IMPLEMENTATION\": \"...\"}.")
+    assoc_xml, used = _associations_xml(assocs, {a["name"] for a in attrs}, set(), notes)
+    _derived_notes(attrs, used, notes)
     if any(f["IS_PARENT_KEY"] for f in flags.values()) and not any(a.get("parent") for a in assocs):
         notes.append("A parent key (flags P...) comes from a parent association: add one with parent=true.")
 
@@ -554,6 +577,143 @@ def entity_xml(
 def xml_root(kind: str, body: list[str]) -> str:
     root = kind.upper()
     return "\n".join(['<?xml version="1.0" encoding="UTF-8"?>', f'<{root} {XSI} xmlns="{NS[kind]}">', *body, f"</{root}>"])
+
+
+# --------------------------------------------------------------------------------------
+# Adding to an existing -Cust.entity
+# --------------------------------------------------------------------------------------
+
+
+_TAG = re.compile(r"<(/?)([A-Za-z_][\w.-]*)[^>]*?(/?)>")
+
+
+def _top_level(text: str) -> list[tuple[str, int, int]]:
+    """The root's child elements of model XML: (tag, offset of the start of its first line,
+    offset of the start of its closing tag's line)."""
+    out, depth, cur = [], 0, None
+    for m in _TAG.finditer(text):
+        closing, tag, empty = m.group(1), m.group(2), m.group(3)
+        line = text.rfind("\n", 0, m.start()) + 1
+        if closing:
+            depth -= 1
+            if depth == 1 and cur:
+                out.append((cur[0], cur[1], line))
+                cur = None
+        elif empty:
+            if depth == 1:
+                out.append((tag, line, line))
+        else:
+            if depth == 1:
+                cur = (tag, line)
+            depth += 1
+    return out
+
+
+def _child_names(root: ET.Element | None, parent: str, child: str) -> list[str]:
+    if root is None:
+        return []
+    ns = root.tag[:root.tag.index("}") + 1] if root.tag.startswith("{") else ""
+    return [(el.findtext(f"{ns}NAME") or "").strip() for el in root.findall(f"{ns}{parent}/{ns}{child}")]
+
+
+def _uses(root: ET.Element | None) -> set[str]:
+    """Values the entity's references bring in (USE_DEFINITION alias, or column name)."""
+    if root is None:
+        return set()
+    ns = root.tag[:root.tag.index("}") + 1] if root.tag.startswith("{") else ""
+    out = set()
+    for u in root.iter(f"{ns}USE_DEFINITION"):
+        out.add((u.findtext(f"{ns}COLUMN_ALIAS") or u.findtext(f"{ns}COLUMN_NAME") or "").strip())
+    return out
+
+
+ATTRIBUTES_BEFORE = ("ASSOCIATIONS", "STATES", "OBJECT_CONNECTIONS")
+ASSOCIATIONS_BEFORE = ("STATES", "OBJECT_CONNECTIONS")
+HISTORY_RULE = re.compile(r"^-{6}  -{6}  -+[ \t]*$", re.M)
+
+
+def _insert_block(text: str, block: str, items: list[str], before: tuple[str, ...]) -> str:
+    """Add items to the root's <block> (before its closing tag), or a new <block> before the
+    first of `before` (or the root's end)."""
+    top = _top_level(text)
+    found = [t for t in top if t[0] == block]
+    if found:
+        at = found[0][2]
+        return text[:at] + "\n".join(items) + "\n" + text[at:]
+    nxt = [t for t in top if t[0] in before]
+    at = nxt[0][1] if nxt else text.rfind("\n", 0, text.rindex("</")) + 1
+    return text[:at] + "\n".join([f"   <{block}>", *items, f"   </{block}>"]) + "\n" + text[at:]
+
+
+def _add_history(text: str, line: str) -> tuple[str, str]:
+    """Put a history line on top of the entity's history comment, or start one. Returns
+    (text, where it went)."""
+    top = _top_level(text)
+    comments = [t for t in top if t[0] == "COMMENTS"]
+    if comments:
+        _, start, end = comments[0]
+        m = HISTORY_RULE.search(text, start, end)
+        if m:
+            at = m.end() + 1
+            return text[:at] + _x(line) + "\n" + text[at:], "on top of the history comment"
+        at = text.index("\n", start) + 1  # a new first COMMENT
+        return text[:at] + "\n".join(_history_comment(line, "      ")) + "\n" + text[at:], "as a new history comment"
+    names = [t for t in top if t[0] == "NAME"]
+    at = names[0][1]
+    block = ["   <COMMENTS>", *_history_comment(line, "      "), "   </COMMENTS>"]
+    return text[:at] + "\n".join(block) + "\n" + text[at:], "in a new COMMENTS block"
+
+
+def _history_comment(line: str, indent: str) -> list[str]:
+    i2 = indent + "   "
+    return [f"{indent}<COMMENT>", f"{i2}<POSITION>0</POSITION>",
+            f"{i2}<COMMENT_TEXT>/*", "Date    Sign    History",
+            "------  ------  ---------------------------------------------------------",
+            _x(line), "*/", "</COMMENT_TEXT>", f"{i2}<SECTION>top</SECTION>", f"{indent}</COMMENT>"]
+
+
+def entity_additions(text: str, attributes: list[dict] | None, associations: list[dict] | None,
+                     history: str | None = None, sign: str = "", core: str | None = None) -> tuple[str, list[str]]:
+    """Add attributes and associations to an existing -Cust.entity's XML (`text`), in the
+    skill's element order, with a history line on top of its history comment. `core` is the
+    Core entity's XML when the file extends one. The file's line endings are kept.
+    Returns (text, notes)."""
+    nl = "\r\n" if "\r\n" in text else "\n"
+    t = text.replace("\r\n", "\n")
+    try:
+        root = ET.fromstring(t.lstrip("\ufeff").encode("utf-8"))
+    except ET.ParseError as e:
+        raise ScaffoldError(f"the file isn't well-formed XML ({e}): fix it first") from None
+    croot = ET.fromstring(core.lstrip("\ufeff").encode("utf-8")) if core else None
+    attrs, assocs = _specs(attributes, associations)
+    if not attrs and not assocs:
+        raise ScaffoldError("nothing to add: give attributes and/or associations")
+    for what, items, parent, child in (("attribute", attrs, "ATTRIBUTES", "ATTRIBUTE"),
+                                       ("association", assocs, "ASSOCIATIONS", "ASSOCIATION")):
+        mine = {n.lower() for n in _child_names(root, parent, child)}
+        theirs = {n.lower() for n in _child_names(croot, parent, child)}
+        for i in items:
+            if i["name"].lower() in mine:
+                raise ScaffoldError(f"{what} {i['name']} is already in the file")
+            if i["name"].lower() in theirs:
+                raise ScaffoldError(f"{what} {i['name']} is Core's: list only what you add")
+    notes: list[str] = []
+    attr_xml = _attributes_xml(attrs)
+    existing = set(_child_names(root, "ATTRIBUTES", "ATTRIBUTE")) | set(_child_names(croot, "ATTRIBUTES", "ATTRIBUTE"))
+    other_refs = set(_child_names(root, "ASSOCIATIONS", "ASSOCIATION")) | set(_child_names(croot, "ASSOCIATIONS", "ASSOCIATION"))
+    assoc_xml, used = _associations_xml(assocs, {a["name"] for a in attrs} | existing, other_refs, notes)
+    _derived_notes(attrs, used | _uses(root) | _uses(croot), notes)
+
+    if attr_xml:
+        t = _insert_block(t, "ATTRIBUTES", attr_xml, ATTRIBUTES_BEFORE)
+    if assoc_xml:
+        t = _insert_block(t, "ASSOCIATIONS", assoc_xml, ASSOCIATIONS_BEFORE)
+    added = [a["name"] for a in attrs] + [a["name"] for a in assocs]
+    what = history or ("Added " + (", ".join(added[:-1]) + " and " + added[-1] if len(added) > 1 else added[0]) + ".")
+    line = f"{dt.date.today().strftime('%y%m%d')}  {cdb.sign_column(sign)}{what}"
+    t, where = _add_history(t, line)
+    notes.insert(0, f"Added {', '.join(added)}; history line {where}.")
+    return t.replace("\n", nl), notes
 
 
 # --------------------------------------------------------------------------------------
@@ -913,7 +1073,7 @@ class Scaffold:
         elif kind == "entity":
             text = self._entity(name, comp, extends=bool(core))
             notes.append("Add ATTRIBUTES/ASSOCIATIONS with scaffold_attribute / scaffold_reference."
-                         + (" List only what you add." if core else " A new entity needs a key attribute (flags K...);"
+                         + (" List only what you add; scaffold_entity_additions adds several in one call." if core else " A new entity needs a key attribute (flags K...);"
                             " scaffold_entity writes a whole new entity in one call."))
         elif kind == "enumeration":
             text = self._enumeration(name, comp)
@@ -1131,8 +1291,8 @@ class Scaffold:
             raise ScaffoldError("give component: the component the new entity belongs to, e.g. EXAMPLE")
         core = self.core_model(name, "entity")
         if core:
-            raise ScaffoldError(f"{name} is a Core entity ({core}): extend it with scaffold_cust_file kind=entity and "
-                                "scaffold_attribute / scaffold_reference, listing only what you add")
+            raise ScaffoldError(f"{name} is a Core entity ({core}): add to it with scaffold_entity_additions, "
+                                "listing only what you add")
         text, notes = entity_xml(name, component, attributes, associations, states, kind, properties, validity)
         path = self._cust_path(component.upper(), name, "entity")
         other = [p for p in Path(self.s.cust).glob(f"*/model/*/{name}-Cust.entity") if p != path]
@@ -1144,6 +1304,43 @@ class Scaffold:
         notes += ["Next: generate it, then scaffold_cdb for the table script (Cust components don't deploy the .cre)."]
         notes += self._preference_notes("entity")
         return {"path": path, "text": text, "exists": exists, "notes": notes}
+
+    def add_to_entity(self, name: str, attributes: list[dict] | None = None, associations: list[dict] | None = None,
+                      history: str | None = None, component: str | None = None) -> dict:
+        """The entity's -Cust.entity with attributes and associations added (entity_additions).
+        For a Core entity without a -Cust.entity yet, it starts from the minimal Cust file."""
+        if name.endswith("-Cust"):
+            name = name[:-5]
+        core = self.core_model(name, "entity")
+        if core:
+            comp = self._component_of(core)
+            if component and component.upper() != comp:
+                raise ScaffoldError(f"{name} is a Core entity in {comp}, not {component.upper()}")
+        elif component:
+            comp = component.upper()
+        else:
+            found = sorted(Path(self.s.cust).glob(f"*/model/*/{name}-Cust.entity"))
+            if not found:
+                raise ScaffoldError(f"no {name}-Cust.entity in the workspace and no Core entity {name}: "
+                                    "for a new entity, use scaffold_entity")
+            comp = found[0].parent.name.upper()
+        path = self._cust_path(comp, name, "entity")
+        exists = path.is_file()
+        if exists:
+            text = path.read_bytes().decode("utf-8")
+        elif core:
+            text = self._entity(name, comp, extends=True).replace("\n", "\r\n")  # CRLF, as Developer Studio saves it
+        else:
+            raise ScaffoldError(f"{path} doesn't exist and {name} isn't a Core entity: for a new entity, use scaffold_entity")
+        core_text = core.read_text("utf-8", errors="replace") if core else None
+        text, notes = entity_additions(text, attributes, associations, history, self.s.sign, core_text)
+        if not exists:
+            notes.insert(0, f"{path.name} isn't in the workspace yet: it starts as the minimal Cust file for Core {name}.")
+        if not self.s.sign.strip():
+            notes.append(SIGN_NOTE)
+        notes += ["Next: generate it, then scaffold_cdb for new stored columns (Cust components don't deploy the .cre)."]
+        notes += self._preference_notes("entity")
+        return {"path": path, "text": text, "exists": exists, "notes": notes, "extends": core}
 
     def _xml_root(self, kind: str, body: list[str]) -> str:
         return xml_root(kind, body)

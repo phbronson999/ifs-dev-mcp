@@ -11,8 +11,9 @@ import pytest
 
 from ifs_dev_mcp import cdb, config
 from ifs_dev_mcp.codegen import Codegen
-from ifs_dev_mcp.scaffold import (Scaffold, ScaffoldError, _parents_first, _references, attribute_xml, entity_xml,
-                                  find_methods, parse_flags, parse_type, reference_xml, use_pairs)
+from ifs_dev_mcp.scaffold import (Scaffold, ScaffoldError, _parents_first, _references, attribute_xml,
+                                  entity_additions, entity_xml, find_methods, parse_flags, parse_type, reference_xml,
+                                  use_pairs)
 
 S = config.load()
 LIVE = not [p for p in S.problems() if not p.startswith(("ifsdep", "index", "docs"))]
@@ -180,6 +181,87 @@ def test_entity_xml_refuses_what_wont_generate():
     _, notes = entity_xml("CExampleThing", "EXAMPLE", key + [{"name": "Orphan", "datatype": "TEXT(5)", "flags": "A----",
                                                               "derived": True}])
     assert any("Orphan is derived" in n for n in notes), notes
+
+
+CUST_FILE = """<?xml version="1.0" encoding="UTF-8"?>
+<ENTITY xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xmlns="urn:ifsworld-com:schemas:entity_entity">
+   <COMMENTS>
+      <COMMENT>
+         <POSITION>0</POSITION>
+         <COMMENT_TEXT>/*
+Date    Sign    History
+------  ------  ---------------------------------------------------------
+240101  JoDoe   Added CNote.
+*/
+</COMMENT_TEXT>
+         <SECTION>top</SECTION>
+      </COMMENT>
+   </COMMENTS>
+   <NAME>CustomerOrder</NAME>
+   <COMPONENT>ORDER</COMPONENT>
+   <LAYER>Cust</LAYER>
+   <ATTRIBUTES>
+      <ATTRIBUTE>
+         <NAME>CNote</NAME>
+         <DATATYPE>TEXT</DATATYPE>
+         <LENGTH>100</LENGTH>
+      </ATTRIBUTE>
+   </ATTRIBUTES>
+   <STATES>
+   </STATES>
+</ENTITY>
+""".replace("\n", "\r\n")
+CORE_FILE = """<?xml version="1.0" encoding="UTF-8"?>
+<ENTITY xmlns="urn:ifsworld-com:schemas:entity_entity"><NAME>CustomerOrder</NAME><COMPONENT>ORDER</COMPONENT>
+<ATTRIBUTES><ATTRIBUTE><NAME>OrderNo</NAME></ATTRIBUTE><ATTRIBUTE><NAME>SalesmanCode</NAME></ATTRIBUTE></ATTRIBUTES>
+<ASSOCIATIONS><ASSOCIATION><NAME>SalesmanRef</NAME></ASSOCIATION></ASSOCIATIONS></ENTITY>"""
+SALESMAN = [{"name": "CSalesmanName", "datatype": "TEXT(100)", "flags": "A----", "derived": True}]
+SALESMAN_REF = [{"name": "CSalesmanRef", "to_entity": "PersonInfo", "keys": ["SalesmanCode"], "target_keys": ["PersonId"],
+                 "use_columns": ["Name"], "use_aliases": ["CSalesmanName"]}]
+
+
+def test_entity_additions_keep_order_line_endings_and_history():
+    text, notes = entity_additions(CUST_FILE, SALESMAN, SALESMAN_REF, sign="JoDoe", core=CORE_FILE)
+    assert "\n" not in text.replace("\r\n", "")  # still CRLF only
+    lines = text.split("\r\n")
+    top = [ln.strip() for ln in lines if ln.startswith("   <") and not ln.startswith("    ")]
+    assert top == ["<COMMENTS>", "</COMMENTS>", "<NAME>CustomerOrder</NAME>", "<COMPONENT>ORDER</COMPONENT>",
+                   "<LAYER>Cust</LAYER>", "<ATTRIBUTES>", "</ATTRIBUTES>", "<ASSOCIATIONS>", "</ASSOCIATIONS>",
+                   "<STATES>", "</STATES>"]
+    assert text.index("<NAME>CNote</NAME>") < text.index("<NAME>CSalesmanName</NAME>")
+    rule = lines.index("------  ------  ---------------------------------------------------------")
+    assert lines[rule + 1].endswith("  JoDoe   Added CSalesmanName and CSalesmanRef.")  # newest first
+    assert lines[rule + 2] == "240101  JoDoe   Added CNote."
+    assert not any("derived" in n or "brings in" in n for n in notes), notes
+
+    # A file with nothing but its head gets new blocks in the skill's order.
+    bare = '<?xml version="1.0" encoding="UTF-8"?>\n<ENTITY xmlns="urn:ifsworld-com:schemas:entity_entity">\n' \
+           "   <NAME>CustomerOrder</NAME>\n   <COMPONENT>ORDER</COMPONENT>\n   <LAYER>Cust</LAYER>\n</ENTITY>"
+    text, notes = entity_additions(bare, SALESMAN, SALESMAN_REF, history="Salesperson name.", core=CORE_FILE)
+    assert "\r" not in text
+    top = [ln.strip() for ln in text.splitlines() if ln.startswith("   <") and not ln.startswith("    ")]
+    assert top == ["<COMMENTS>", "</COMMENTS>", "<NAME>CustomerOrder</NAME>", "<COMPONENT>ORDER</COMPONENT>",
+                   "<LAYER>Cust</LAYER>", "<ATTRIBUTES>", "</ATTRIBUTES>", "<ASSOCIATIONS>", "</ASSOCIATIONS>"]
+    assert "  SIGN    Salesperson name.\n*/\n</COMMENT_TEXT>\n         <SECTION>top</SECTION>" in text
+    assert "in a new COMMENTS block" in notes[0]
+
+
+def test_entity_additions_refuse_what_is_already_there():
+    for attrs, assocs, msg in [
+        ([{"name": "cnote", "datatype": "TEXT(10)"}], None, "CNote is already in the file|cnote is already in the file"),
+        ([{"name": "OrderNo", "datatype": "TEXT(10)"}], None, "is Core's"),
+        (None, [{"name": "SalesmanRef", "to_entity": "PersonInfo", "keys": ["SalesmanCode"]}], "is Core's"),
+        (None, [{"name": "CRef", "to_entity": "PersonInfo", "keys": ["Nowhere"]}], "Nowhere isn't one of the attributes"),
+        (None, None, "nothing to add"),
+    ]:
+        with pytest.raises(ScaffoldError, match=msg):
+            entity_additions(CUST_FILE, attrs, assocs, core=CORE_FILE)
+    # Keys may be Core attributes, Cust attributes already in the file, or come in through a reference the entity has.
+    text, _ = entity_additions(CUST_FILE, None, [{"name": "CRef", "to_entity": "PersonInfo",
+                                                  "keys": ["CNote", "SalesmanCode", "Name in SalesmanRef"]}], core=CORE_FILE)
+    assert "<REFERENCE_ALIAS>SalesmanRef</REFERENCE_ALIAS>" in text
+    with pytest.raises(ScaffoldError, match="well-formed"):
+        entity_additions("<ENTITY>", SALESMAN, None)
 
 
 def test_find_methods_reads_signature_and_params():
@@ -688,6 +770,32 @@ async def test_lookup_skeleton_generates_and_matches_the_seed_note(env):
     for col, typ in (("EXAMPLE_COLOR", "VARCHAR2(10)"), ("CLIENT_VALUE", "VARCHAR2(35)"), ("SEQ_NO", "NUMBER"),
                      ("ROWVERSION", "NUMBER"), ("ROWSTATE", "VARCHAR2(20)")):
         assert f"Set_Table_Column(columns_, '{col}', '{typ}'" in cre, col
+
+
+@live
+async def test_scaffold_entity_additions_generate(env):
+    """A batch added to a Core entity without a -Cust.entity, then a second batch on top."""
+    sc, g = env
+    r = sc.add_to_entity("CustomerOrder", [{"name": "CDeliveryNote", "datatype": "TEXT(2000)"}] + SALESMAN,
+                         [dict(SALESMAN_REF[0], delete_behaviour="NOCHECK")])
+    assert not r["exists"] and r["path"].name == "CustomerOrder-Cust.entity"
+    sc.write(r["path"], r["text"])
+    await _generate_clean(g, r["path"])
+    r = sc.add_to_entity("CustomerOrder", [{"name": "CPriority", "datatype": "NUMBER", "flags": "A-IUL"}], history="Priority.")
+    assert r["exists"]
+    sc.extend(r["path"], r["text"])
+    raw = r["path"].read_bytes()
+    assert b"\n" not in raw.replace(b"\r\n", b"")
+    lines = raw.decode("utf-8").split("\r\n")
+    rule = next(i for i, ln in enumerate(lines) if ln.startswith("------  ------  "))
+    assert lines[rule + 1].endswith("Priority.") and lines[rule + 2].endswith("Added CDeliveryNote, CSalesmanName and CSalesmanRef.")
+    await _generate_clean(g, r["path"])
+    api = (sc.s.gen_root / "db" / "order" / "database" / "order" / "CustomerOrder.api").read_text("utf-8", errors="replace")
+    assert "Get_C_Priority" in api and "Get_C_Delivery_Note" in api
+    with pytest.raises(ScaffoldError, match="already in the file"):
+        sc.add_to_entity("CustomerOrder", [{"name": "CPriority", "datatype": "NUMBER"}])
+    with pytest.raises(ScaffoldError, match="scaffold_entity"):
+        sc.add_to_entity("CExampleNothing", [{"name": "CPriority", "datatype": "NUMBER"}])
 
 
 @live

@@ -22,6 +22,7 @@ def test_parse_named_options_rules_and_tables():
     assert by["ui_structure"].rule.startswith("Prefer several fragments")
     assert "marble-fragment" in by["ui_structure"].skills
     assert by["value_lists"].rule == "Always a lookup."  # not a named option: the user's own words
+    assert by["ui_structure"].option == "fragments" and by["value_lists"].option is None
     assert by["value_lists"].skills == ("marble-entity", "marble-enumeration")
     assert by["history"].skills == ()  # unknown name: every IFS skill
     assert by["naming"].skills == ("marble-client",)

@@ -6,7 +6,8 @@ instructions list it, and the scaffolding tools for those file types mention it.
 
 A value is a named option of a known preference (`ui_structure = "fragments"`), a short rule in
 the user's own words, or a table `{ rule = "...", skills = [...] }` that picks the skills. A
-known name goes with its skills; any other name goes with every skill.
+known name goes with its skills; any other name goes with every IFS skill (the `marble-*`
+skills), not with other skills in the vault such as `obsidian-markdown`.
 """
 
 from __future__ import annotations
@@ -59,14 +60,18 @@ KIND_SKILLS = {
 }
 
 
+# The IFS skills: a preference without its own skills goes with these.
+IFS_SKILL_PREFIX = "marble-"
+
+
 @dataclass(frozen=True)
 class Preference:
     name: str
     rule: str
-    skills: tuple[str, ...]  # empty: every skill
+    skills: tuple[str, ...]  # empty: every IFS skill
 
     def applies_to(self, skill: str) -> bool:
-        return not self.skills or skill in self.skills
+        return skill in self.skills if self.skills else skill.startswith(IFS_SKILL_PREFIX)
 
 
 def parse(raw: dict) -> tuple[list[Preference], list[str]]:
@@ -130,7 +135,7 @@ def instructions_section(prefs: list[Preference]) -> str:
         "repeats them with the matching skills.",
     ]
     for p in prefs:
-        scope = ", ".join(p.skills) if p.skills else "every skill"
+        scope = ", ".join(p.skills) if p.skills else f"every IFS skill ({IFS_SKILL_PREFIX}*)"
         lines.append(f"- {p.name} ({scope}): {p.rule}")
     return "\n".join(lines) + "\n"
 

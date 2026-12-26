@@ -1,3 +1,4 @@
+import dataclasses
 import re
 import tomllib
 from pathlib import Path
@@ -101,3 +102,13 @@ def test_example_config_preferences_parse():
     assert not problems
     assert [p.name for p in prefs] == ["ui_structure", "value_lists", "cdb", "history"]
     assert prefs[0].rule != "fragments" and prefs[1].rule != "lookups" and prefs[2].rule != "per_feature"
+
+
+def test_option_names_match_without_regard_to_case():
+    prefs, problems = preferences.parse({"value_lists": " Lookups ", "ui_structure": "FRAGMENTS"})
+    assert not problems
+    by = {p.name: p for p in prefs}
+    assert by["value_lists"].option == "lookups" and by["value_lists"].rule.startswith("Prefer a lookup entity")
+    assert by["ui_structure"].option == "fragments"
+    sc = Scaffold(dataclasses.replace(config.load(), preferences={"value_lists": "Lookups"}))
+    assert sc._prefers_lookups()

@@ -9,10 +9,10 @@ import re
 
 import pytest
 
-from ifs_dev_mcp import config
+from ifs_dev_mcp import cdb, config
 from ifs_dev_mcp.codegen import Codegen
-from ifs_dev_mcp.scaffold import (Scaffold, ScaffoldError, attribute_xml, entity_xml, find_methods, parse_flags,
-                                  parse_type, reference_xml)
+from ifs_dev_mcp.scaffold import (Scaffold, ScaffoldError, _parents_first, _references, attribute_xml, entity_xml,
+                                  find_methods, parse_flags, parse_type, reference_xml)
 
 S = config.load()
 LIVE = not [p for p in S.problems() if not p.startswith(("ifsdep", "index", "docs"))]
@@ -285,6 +285,27 @@ async def test_history_line_uses_the_configured_sign(tmp_path):
     assert any("Replace SIGN" in n for n in r["notes"])
 
 
+def test_cdb_entities_are_ordered_parents_first(tmp_path):
+    line, tag = tmp_path / "CExampleLine-Cust.entity", tmp_path / "CExampleTag-Cust.entity"
+    line.write_text('<ENTITY xmlns="urn:ifsworld-com:schemas:entity_entity"><NAME>CExampleLine</NAME></ENTITY>')
+    tag.write_text('<ENTITY xmlns="urn:ifsworld-com:schemas:entity_entity"><ASSOCIATIONS>\n'
+                   + reference_xml("LineRef", "CExampleLine", ["LineNo"], parent=True) + "\n"
+                   + reference_xml("SiteRef", "Site", ["Contract"]) + "\n</ASSOCIATIONS></ENTITY>")
+    assert _references([tag]) == {"cexampleline", "site"}
+    units = [{"name": "CExampleTag", "refs": _references([tag])}, {"name": "CExampleLine", "refs": _references([line])}]
+    ordered, cycle = _parents_first(units)
+    assert [u["name"] for u in ordered] == ["CExampleLine", "CExampleTag"] and cycle == []
+    units[1]["refs"] = {"cexampletag"}
+    ordered, cycle = _parents_first(units)
+    assert [u["name"] for u in ordered] == ["CExampleTag", "CExampleLine"] and cycle == ["CExampleTag", "CExampleLine"]
+
+
+async def test_cdb_needs_a_description_for_several_entities(tmp_path):
+    sc = Scaffold(dataclasses.replace(S, cust=str(tmp_path), core=""))
+    with pytest.raises(ScaffoldError, match="description"):
+        await sc.cdb(["CExampleLine", "CExampleTag"])
+
+
 # -- generation --
 
 @pytest.fixture
@@ -391,6 +412,45 @@ async def test_new_entity_enumeration_and_utility(env):
     r = await sc.file("utility", "CExampleUtil", component="APPSRV")
     sc.write(r["path"], r["text"])
     await _generate_clean(g, r["path"])
+
+
+@live
+async def test_feature_cdb_for_several_entities_then_extended(env):
+    sc, g = env
+    line = await sc.file("entity", "CExampleLine", component="APPSRV")
+    sc.write(line["path"], _insert(line["text"], "</ENTITY>", "\n".join([
+        "   <ATTRIBUTES>", attribute_xml("LineNo", "NUMBER", "KMI-L"),
+        attribute_xml("Description", "TEXT", "AMIUL", length=100), "   </ATTRIBUTES>"])))
+    tag = await sc.file("entity", "CExampleTag", component="APPSRV")
+    sc.write(tag["path"], _insert(tag["text"], "</ENTITY>", "\n".join([
+        "   <ATTRIBUTES>", attribute_xml("LineNo", "NUMBER", "PMI--"), attribute_xml("TagNo", "NUMBER", "KMI-L"),
+        "   </ATTRIBUTES>", "   <ASSOCIATIONS>", reference_xml("LineRef", "CExampleLine", ["LineNo"], parent=True),
+        "   </ASSOCIATIONS>"])))
+    await _generate_clean(g, line["path"])
+    await _generate_clean(g, tag["path"])
+
+    # One file for the feature, the parent's table and keys before the child's.
+    c = await sc.cdb(["CExampleTag", "CExampleLine"], "Example feature")
+    assert c["path"].name.endswith("_ExampleFeature_Appsrv.cdb") and not c["update"]
+    names = [b.name for b in cdb.parse(c["text"])]
+    assert names.index("C_EXAMPLE_LINE_TAB") < names.index("C_EXAMPLE_LINE_PK") < names.index("C_EXAMPLE_TAG_TAB")
+    assert sum(ln.startswith("--  ") and "added C_EXAMPLE_" in ln for ln in c["text"].splitlines()) == 2
+    sc.write(c["path"], c["text"])
+
+    # A new column on the parent goes into the feature's .cdb, in the table's own block.
+    text = line["path"].read_text("utf-8").replace(
+        "   </ATTRIBUTES>", attribute_xml("CNote", "TEXT", "A-IU-", length=200) + "\n   </ATTRIBUTES>")
+    line["path"].write_text(text, "utf-8")
+    await _generate_clean(g, line["path"])
+    u = await sc.cdb("CExampleLine")
+    assert u["update"] and u["path"] == c["path"], u["notes"]
+    assert "+   Database_SYS.Set_Table_Column(columns_, 'C_NOTE', 'VARCHAR2(200)', 'Y');" in u["diff"]
+    sc.extend(u["path"], u["text"])
+    blocks = cdb.parse(u["path"].read_text("utf-8"))
+    assert "C_NOTE" in next(b for b in blocks if b.table == "C_EXAMPLE_LINE_TAB" and b.is_table).columns
+    assert b"\r\n" in u["path"].read_bytes()
+    again = await sc.cdb(["CExampleLine", "CExampleTag"], "Example feature")
+    assert again["text"] is None, again["notes"]
 
 
 @live

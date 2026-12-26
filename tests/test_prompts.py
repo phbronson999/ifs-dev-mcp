@@ -20,10 +20,9 @@ ARGS = {
 }
 
 
-async def test_prompts_render_and_name_real_tools_and_skills():
+async def test_prompts_render_and_name_real_tools_and_skills(isolated_env):
     # The client passes the server only a default environment: point it at the package under test.
-    src = str(Path(prompts.__file__).parents[2])
-    params = StdioServerParameters(command=sys.executable, args=["-m", "ifs_dev_mcp"], env={**os.environ, "PYTHONPATH": src})
+    params = StdioServerParameters(command=sys.executable, args=["-m", "ifs_dev_mcp"], env=isolated_env)
     async with stdio_client(params) as (r, w), ClientSession(r, w) as s:
         await s.initialize()
         listed = {p.name for p in (await s.list_prompts()).prompts}

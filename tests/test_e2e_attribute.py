@@ -5,7 +5,6 @@ workspace next to its own build/gen, in-place mode. Every file is started from a
 validated and generated, and the attribute must reach the table script, the projection
 metadata and the client metadata. Skipped when the code generator isn't configured.
 """
-import os
 import sys
 from pathlib import Path
 
@@ -45,11 +44,11 @@ def _grep_gen(gen: Path, needle: str, suffixes: tuple[str, ...]) -> list[Path]:
     return [p for p in gen.rglob("*") if p.is_file() and p.name.endswith(suffixes) and needle in p.read_text("utf-8", errors="replace")]
 
 
-async def test_add_cust_attribute_from_entity_to_client(tmp_path):
+async def test_add_cust_attribute_from_entity_to_client(tmp_path, isolated_env):
     ws = tmp_path / "workspace"
     ws.mkdir()
     gen = tmp_path / "build" / "gen"
-    env = {**os.environ, "IFS_DEV_MCP_CUST": str(ws), "IFS_DEV_MCP_GEN_MODE": "in-place"}
+    env = {**isolated_env, "IFS_DEV_MCP_CUST": str(ws), "IFS_DEV_MCP_GEN_MODE": "in-place"}
     params = StdioServerParameters(command=sys.executable, args=["-m", "ifs_dev_mcp"], env=env)
     async with stdio_client(params) as (r, w), ClientSession(r, w) as s:
         await s.initialize()

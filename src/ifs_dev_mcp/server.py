@@ -428,6 +428,10 @@ async def scaffold_cdb(
     file is written, or the feature's .cdb is updated in place; otherwise the content (or, for an
     existing .cdb, the changes as a diff) is returned. History lines are signed with the `sign`
     setting (the placeholder SIGN when it isn't set). See the marble-views-storage skill.
+
+    With the user's `cdb = "per_entity"` preference, each entity change gets a new .cdb instead,
+    named for `description` (default the entity name), one entity per call, and no feature's
+    .cdb is extended (only the same change's file from the same day).
     """
     names = ([entity] if entity else []) + list(entities or [])
     try:

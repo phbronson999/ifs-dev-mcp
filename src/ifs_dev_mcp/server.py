@@ -345,10 +345,16 @@ async def scaffold_cust_file(
     overrides: list[str] | None = None,
     projection: str | None = None,
     write: bool = False,
+    force_enumeration: bool = False,
 ) -> str:
     """Start a Cust file correctly: the right path, header, layer, sections and XML shape.
 
-    `kind`: entity, enumeration, utility, plsql, plsvc, views, storage, projection or client.
+    `kind`: entity, enumeration, lookup, utility, plsql, plsvc, views, storage, projection or
+    client. lookup is a new lookup entity (a user-editable value list): a text key,
+    ClientValue and SeqNo, validity ActiveHiddenBlocked, with a note on seeding its values
+    in a .ins. When the user's value_lists preference is "lookups", kind=enumeration for a
+    new Cust enumeration writes a lookup instead; pass force_enumeration=True only when the
+    user asked for an enumeration or there is a concrete reason for one.
     `name`: the unit (CustomerOrder, CExampleThing), without -Cust. If Core has a unit of that
     name, the file extends it (component comes from Core); for a Cust unit whose -Cust model
     file is already in the workspace, component comes from that file; otherwise give
@@ -367,7 +373,7 @@ async def scaffold_cust_file(
     preferences for that file type (for example fragments over more projections and clients).
     """
     try:
-        r = await scaffold.file(kind, name, component, overrides, projection)
+        r = await scaffold.file(kind, name, component, overrides, projection, force_enumeration)
         comp_text = ""
         if r["companion"]:
             cpath, ctext = r["companion"]

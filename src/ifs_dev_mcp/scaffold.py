@@ -33,7 +33,7 @@ from .coreview import core_view
 
 MODEL_KINDS = ("entity", "enumeration", "utility", "projection", "client", "fragment")
 SOURCE_KINDS = ("plsql", "plsvc", "views", "storage")
-KINDS = ("entity", "enumeration", "utility", "plsql", "plsvc", "views", "storage", "projection", "client")
+KINDS = ("entity", "enumeration", "lookup", "utility", "plsql", "plsvc", "views", "storage", "projection", "client")
 # The model file a -Cust source file belongs to (checked against a real 25R1 workspace).
 SOURCE_MODELS = {"plsql": ("entity", "utility"), "views": ("entity", "utility"),
                  "storage": ("entity", "utility"), "plsvc": ("projection", "fragment")}
@@ -68,6 +68,8 @@ DATATYPES = ("TEXT", "NUMBER", "DATE", "TIMESTAMP", "TIME", "ENUMERATION", "LOOK
 # for one value (VARCHAR2(20) for a lookup with a TEXT(10) key). Core's lookup lists use 4000.
 LIST_DECLARE_TYPE = "VARCHAR2(4000)"
 VALIDITIES = ("ActiveHiddenBlocked", "ActiveBlocked", "ActiveHidden", "DateInterval")
+# A new lookup entity, as the Cust workspace's lookups are written (marble-entity skill, "Lookup Entity").
+LOOKUP_PROPERTIES = {"DB_IMPLEMENTATION": "lookup", "DB_OBJVERSION_STYLE": "number", "DB_SORT_COLUMN": "SEQ_NO"}
 DIAGRAMS = ["   <DIAGRAMS>", "      <DIAGRAM>", "         <NAME>State Machine</NAME>",
             "         <DIAGRAM_TYPE>STATE_MACHINE</DIAGRAM_TYPE>", "      </DIAGRAM>", "   </DIAGRAMS>"]
 
@@ -933,7 +935,8 @@ class Scaffold:
 
     def _resolve(self, kind: str, name: str, component: str | None) -> tuple[str, Path | None, str]:
         """(component, Core model the file extends or None, model kind)."""
-        model_kind = {"plsql": None, "views": "entity", "storage": "entity", "plsvc": "projection"}.get(kind, kind)
+        model_kind = {"plsql": None, "views": "entity", "storage": "entity", "plsvc": "projection",
+                      "lookup": "entity"}.get(kind, kind)
         core = None
         if model_kind:
             core = self.core_model(name, model_kind)
@@ -1045,16 +1048,29 @@ class Scaffold:
     # -- files --
 
     async def file(self, kind: str, name: str, component: str | None = None, overrides: list[str] | None = None,
-                   projection: str | None = None) -> dict:
+                   projection: str | None = None, force_enumeration: bool = False) -> dict:
         kind = kind.lower().strip(".")
         if kind not in KINDS:
             raise ScaffoldError(f"kind must be one of {', '.join(KINDS)}")
         if name.endswith("-Cust"):
             name = name[:-5]
         comp, core, model_kind = self._resolve(kind, name, component)
-        path = self._cust_path(comp, name, kind)
         notes: list[str] = []
-        if kind == "entity":
+        if (kind == "enumeration" and not core and not force_enumeration and self._prefers_lookups()
+                and not self._cust_path(comp, name, "enumeration").is_file()):
+            kind = "lookup"
+            notes.append("The user prefers lookups (value_lists = \"lookups\"), so this new value list is a lookup "
+                         "entity, not an enumeration. For an enumeration anyway (the user asked for one, or there is "
+                         "a concrete reason), pass force_enumeration=True.")
+        if kind == "lookup":
+            core = self.core_model(name, "entity")
+            if core:
+                raise ScaffoldError(f"{name} is a Core entity ({core}): a lookup is a new Cust entity, so give it another name")
+        path = self._cust_path(comp, name, "entity" if kind == "lookup" else kind)
+        if kind == "lookup":
+            text, more = self._lookup(name, comp)
+            notes += more
+        elif kind == "entity":
             text = self._entity(name, comp, extends=bool(core))
             notes.append("Add ATTRIBUTES/ASSOCIATIONS with scaffold_attribute / scaffold_reference."
                          + (" List only what you add; scaffold_entity_additions adds several in one call." if core else " A new entity needs a key attribute (flags K...);"
@@ -1233,6 +1249,11 @@ class Scaffold:
         return {"name": name, "comp": comp, "core": core, "cre": cre, "blocks": blocks, "base": base,
                 "notes": notes, "refs": _references([p for p in (model, core) if p])}
 
+    def _prefers_lookups(self) -> bool:
+        """The user's value_lists preference is "lookups"."""
+        v = (self.s.preferences or {}).get("value_lists")
+        return isinstance(v, str) and v.strip().lower() == "lookups"
+
     def _preference_notes(self, kind: str) -> list[str]:
         """The user's design preferences that go with this file type's skill."""
         prefs, _ = preferences.parse(self.s.preferences)
@@ -1333,6 +1354,25 @@ class Scaffold:
             return self._xml_root("entity", head)
         cgp = ["   " + ln for ln in EMPTY_CGP]
         return self._xml_root("entity", [*cgp, *DIAGRAMS, *head])
+
+    def _lookup(self, name: str, comp: str) -> tuple[str, list[str]]:
+        """A new lookup entity: a text key, ClientValue and SeqNo, validity ActiveHiddenBlocked."""
+        key = re.sub(r"^C(?=[A-Z])", "", name)  # CExampleColor -> ExampleColor
+        text, _ = entity_xml(name, comp, [
+            {"name": key, "datatype": "TEXT(10)", "flags": "KMI-L"},
+            {"name": "ClientValue", "datatype": "TEXT(35)", "flags": "A-IU-"},
+            {"name": "SeqNo", "datatype": "NUMBER", "flags": "A-IU-"},
+        ], kind="lookup", properties=LOOKUP_PROPERTIES, validity="ActiveHiddenBlocked")
+        table, col = f"{_snake(name).upper()}_TAB", _snake(key).upper()
+        return text, [
+            f"A lookup entity: {key} is the key (the stored value), ClientValue the text users see, SeqNo the sort "
+            f"order. Rename the key or change the lengths as needed. Attributes typed by it are LOOKUP({name}).",
+            "Next: generate it, then scaffold_cdb for the table script (Cust components don't deploy the .cre).",
+            f"Seed values go in a .ins next to the .cdb (marble-views-storage skill, \".ins\"), as plain INSERTs, not "
+            f"through {name}'s API: the .ins runs before the packages exist. For example: INSERT INTO {table} "
+            f"({col}, CLIENT_VALUE, ROWVERSION, SEQ_NO, ROWSTATE) SELECT 'FIRST', 'First', 1, 10, 'Active' FROM DUAL; "
+            "A build runs the .ins; a Developer Studio deploy doesn't, so deploy it by hand there.",
+        ]
 
     def _enumeration(self, name: str, comp: str) -> str:
         cgp = ["   " + ln for ln in EMPTY_CGP]

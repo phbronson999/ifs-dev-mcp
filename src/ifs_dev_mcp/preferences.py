@@ -49,6 +49,7 @@ KNOWN: dict[str, tuple[tuple[str, ...], dict[str, str]]] = {
 KIND_SKILLS = {
     "entity": "marble-entity",
     "enumeration": "marble-enumeration",
+    "lookup": "marble-entity",
     "utility": "marble-utility",
     "plsql": "marble-plsql",
     "plsvc": "marble-plsql",

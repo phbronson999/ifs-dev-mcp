@@ -418,6 +418,40 @@ async def test_cust_only_unit_component_comes_from_the_workspace(tmp_path):
     assert (await sc.file("plsql", "CExampleThing", component="ORDER"))["path"].parents[1].name == "order"
 
 
+async def test_value_list_is_a_lookup_when_the_user_prefers_lookups(tmp_path):
+    ws, core = tmp_path / "workspace", tmp_path / "core"
+    for f in ("order/model/order/CustomerOrder.entity", "order/model/order/CustomerOrderStatus.enumeration"):
+        (core / f).parent.mkdir(parents=True, exist_ok=True)
+        (core / f).write_text("<X/>")
+    base = dataclasses.replace(S, core=str(core), cust=str(ws), preferences={})
+    sc = Scaffold(dataclasses.replace(base, preferences={"value_lists": "lookups"}))
+    r = await sc.file("enumeration", "CExampleColor", component="APPSRV")
+    assert r["path"] == ws / "appsrv" / "model" / "appsrv" / "CExampleColor-Cust.entity"
+    text, notes = r["text"], "\n".join(r["notes"])
+    for prop in ("<DB_IMPLEMENTATION>lookup</DB_IMPLEMENTATION>", "<DB_OBJVERSION_STYLE>number</DB_OBJVERSION_STYLE>",
+                 "<DB_SORT_COLUMN>SEQ_NO</DB_SORT_COLUMN>", "<VALIDITY>ActiveHiddenBlocked</VALIDITY>"):
+        assert prop in text, prop
+    names = re.findall(r"<ATTRIBUTE>\s*<NAME>(\w+)</NAME>", text)
+    assert names == ["ExampleColor", "ClientValue", "SeqNo"], names
+    assert "<IS_PRIMARY_KEY>1</IS_PRIMARY_KEY>" in text[:text.index("ClientValue")]
+    assert "value_lists" in notes and "force_enumeration=True" in notes
+    assert "INSERT INTO C_EXAMPLE_COLOR_TAB (EXAMPLE_COLOR, CLIENT_VALUE, ROWVERSION, SEQ_NO, ROWSTATE)" in notes
+    # An enumeration when asked explicitly, when extending Core's, or when the workspace has one
+    r = await sc.file("enumeration", "CExampleColor", component="APPSRV", force_enumeration=True)
+    assert r["path"].name == "CExampleColor-Cust.enumeration" and "<VALUES>" in r["text"]
+    assert (await sc.file("enumeration", "CustomerOrderStatus"))["path"].suffix == ".enumeration"
+    sc.write(r["path"], r["text"])
+    assert (await sc.file("enumeration", "CExampleColor"))["path"].suffix == ".enumeration"
+    # Without the preference an enumeration stays one; kind=lookup always writes a lookup
+    plain = Scaffold(base)
+    assert (await plain.file("enumeration", "CExampleSize", component="APPSRV"))["path"].suffix == ".enumeration"
+    r = await plain.file("lookup", "CExampleSize", component="APPSRV")
+    assert r["path"].suffix == ".entity" and "<DB_SORT_COLUMN>SEQ_NO</DB_SORT_COLUMN>" in r["text"]
+    assert not any("value_lists = " in n for n in r["notes"])
+    with pytest.raises(ScaffoldError, match="Core entity"):
+        await plain.file("lookup", "CustomerOrder")
+
+
 async def test_history_line_uses_the_configured_sign(tmp_path):
     ws = tmp_path / "workspace"
     base = dataclasses.replace(S, cust=str(ws), core="")
@@ -721,6 +755,21 @@ async def test_scaffold_entity_generates_reference_options(env):
     base = (gen / "CExampleThing-Base.plsql").read_text("utf-8")
     assert "Company_API.Get_Name(Site_API.Get_Company(contract))" in base  # Company in ContractRef
     assert "Site_API.Exist" in base and "Company_API.Exist" not in base  # a viewreference isn't checked
+
+
+@live
+async def test_lookup_skeleton_generates_and_matches_the_seed_note(env):
+    sc, g = env
+    sc = Scaffold(dataclasses.replace(sc.s, preferences={"value_lists": "lookups"}))
+    r = await sc.file("enumeration", "CExampleColor", component="APPSRV")
+    sc.write(r["path"], r["text"])
+    await _generate_clean(g, r["path"])
+    cre = (sc.s.gen_root / "db" / "appsrv" / "database" / "appsrv" / "CExampleColor.cre").read_text("utf-8")
+    # The .ins note's table, columns and number ROWVERSION are the generated table's
+    assert "table_name_ VARCHAR2(30) := 'C_EXAMPLE_COLOR_TAB';" in cre, cre
+    for col, typ in (("EXAMPLE_COLOR", "VARCHAR2(10)"), ("CLIENT_VALUE", "VARCHAR2(35)"), ("SEQ_NO", "NUMBER"),
+                     ("ROWVERSION", "NUMBER"), ("ROWSTATE", "VARCHAR2(20)")):
+        assert f"Set_Table_Column(columns_, '{col}', '{typ}'" in cre, col
 
 
 @live

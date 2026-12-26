@@ -1207,11 +1207,18 @@ class Scaffold:
 
         A feature keeps one .cdb: several entities go in one file, parents first, and when the
         feature's .cdb exists (found by `description`, or for one new Cust entity, the .cdb that
-        creates its table) the result extends it instead of starting a new dated file."""
+        creates its table) the result extends it instead of starting a new dated file.
+
+        With the user's `cdb = "per_entity"` preference, each entity change gets its own new .cdb
+        instead, named for `description` (default the entity), and no feature's .cdb is extended."""
         names = [names] if isinstance(names, str) else list(names)
         names = list(dict.fromkeys(n[:-5] if n.endswith("-Cust") else n for n in names if n.strip()))
         if not names:
             raise ScaffoldError("give the entity, or the entities of the feature")
+        per_entity = self._preference_option("cdb") == "per_entity"
+        if per_entity and len(names) > 1:
+            raise ScaffoldError("the user's cdb preference is one .cdb per entity change: call this once per entity, "
+                                "parents first")
         if len(names) > 1 and not (description or "").strip():
             raise ScaffoldError("several entities go in one .cdb named for the feature: give description")
         units = [await self._cdb_unit(n, component) for n in names]
@@ -1232,11 +1239,14 @@ class Scaffold:
             notes.append(f"Ordered parents before children: {', '.join(u['name'] for u in units)}.")
 
         target, others = None, []
-        if description:
+        if per_entity:  # a new file for this change; only the same file (same date and name) is extended
+            own = folder / cdb.file_name(description or names[0], comp)
+            target = own if own.is_file() else None
+        elif description:
             target, others = cdb.feature_file(folder, description, comp)
         elif not units[0]["core"]:
             target, others = self._home_cdb(units[0], folder, done)
-        if not target and not description:
+        if not target and not description and not per_entity:
             target, others = cdb.feature_file(folder, names[0], comp)
         if others:
             notes.append(f"Also for this feature: {', '.join(p.name for p in others)}. Extending the newest, "
@@ -1272,7 +1282,8 @@ class Scaffold:
             diff = "".join(difflib.unified_diff(old.replace("\r\n", "\n").splitlines(True),
                                                 text.replace("\r\n", "\n").splitlines(True),
                                                 target.name, target.name, n=2))
-            notes.insert(0, f"{target.name} is this feature's .cdb: these changes extend it.")
+            notes.insert(0, f"{target.name} is this change's .cdb (today, same name): these changes extend it."
+                         if per_entity else f"{target.name} is this feature's .cdb: these changes extend it.")
         else:
             path = folder / cdb.file_name(description or names[0], comp)
             text, where, diff = cdb.render([b for g in groups for b in g], path.name, comp, history, sign=self.s.sign), [], ""
@@ -1326,8 +1337,12 @@ class Scaffold:
 
     def _prefers_lookups(self) -> bool:
         """The user's value_lists preference is "lookups"."""
-        v = (self.s.preferences or {}).get("value_lists")
-        return isinstance(v, str) and v.strip().lower() == "lookups"
+        return self._preference_option("value_lists") == "lookups"
+
+    def _preference_option(self, name: str) -> str | None:
+        """The named option the user chose for a known preference, if any (lower case)."""
+        v = (self.s.preferences or {}).get(name)
+        return v.strip().lower() if isinstance(v, str) else None
 
     def _preference_notes(self, kind: str) -> list[str]:
         """The user's design preferences that go with this file type's skill."""

@@ -529,6 +529,57 @@ async def test_cdb_needs_a_description_for_several_entities(tmp_path):
         await sc.cdb(["CExampleLine", "CExampleTag"])
 
 
+def _cre_table(table, cols):
+    sets = "\n".join(f"   Database_SYS.Set_Table_Column(columns_, '{c}', '{t}', 'Y');" for c, t in cols)
+    return (f"-------------------- TABLE DEFINITIONS {'-' * 38}\n\nDECLARE\n   table_name_ VARCHAR2(30) := '{table}';\n"
+            f"   columns_    Database_SYS.ColumnTabType;\nBEGIN\n   Database_SYS.Reset_Column_Table(columns_);\n{sets}\n"
+            "   Database_SYS.Create_Or_Replace_Table(table_name_, columns_, '&IFSAPP_DATA', NULL, TRUE);\nEND;\n/\n")
+
+
+async def test_cdb_per_entity_preference_writes_a_new_cdb_per_entity_change(tmp_path):
+    ws = tmp_path / "workspace"
+    model = ws / "appsrv" / "model" / "appsrv" / "CExampleThing-Cust.entity"
+    model.parent.mkdir(parents=True)
+    model.write_text('<ENTITY xmlns="urn:ifsworld-com:schemas:entity_entity"><NAME>CExampleThing</NAME></ENTITY>')
+    cre = tmp_path / "build" / "gen" / "db" / "appsrv" / "database" / "appsrv" / "CExampleThing.cre"
+    cre.parent.mkdir(parents=True)
+    cols = [("THING_NO", "NUMBER"), ("ROWVERSION", "NUMBER"), ("C_NOTE", "VARCHAR2(200)")]
+    cre.write_text(_cre_table("C_EXAMPLE_THING_TAB", cols), "utf-8")
+    os.utime(cre, (model.stat().st_mtime + 10,) * 2)
+    folder = ws / "appsrv" / "source" / "appsrv" / "database"
+    folder.mkdir(parents=True)
+    feature = folder / "010126_ExampleFeature_Appsrv.cdb"
+    feature.write_text(cdb.render(cdb.parse(_cre_table("C_EXAMPLE_THING_TAB", cols[:2])), feature.name, "APPSRV",
+                                  "added C_EXAMPLE_THING_TAB"), "utf-8")
+    base = dataclasses.replace(S, cust=str(ws), core="", gen_mode="in-place")
+
+    # By default the new column extends the feature's .cdb, found by description or by its table.
+    for desc in ("Example feature", None):
+        r = await Scaffold(base).cdb("CExampleThing", desc)
+        assert r["update"] and r["path"] == feature, r["notes"]
+
+    # per_entity: a new file named for the change, with only the new column.
+    sc = Scaffold(dataclasses.replace(base, preferences={"cdb": "per_entity"}))
+    r = await sc.cdb("CExampleThing", "Example feature")
+    assert not r["update"] and r["path"] == folder / cdb.file_name("Example feature", "APPSRV"), r["notes"]
+    r = await sc.cdb("CExampleThing", "Add note")
+    assert not r["update"] and r["path"].name.endswith("_AddNote_Appsrv.cdb")
+    assert [list(b.columns) for b in cdb.parse(r["text"])] == [["C_NOTE"]]
+    assert not r["path"].exists() and feature.read_text("utf-8").count("C_NOTE") == 0
+    r_default = await sc.cdb("CExampleThing")
+    assert r_default["path"].name.endswith("_CExampleThing_Appsrv.cdb") and not r_default["update"]
+    with pytest.raises(ScaffoldError, match="once per entity"):
+        await sc.cdb(["CExampleThing", "CExampleOther"], "Example feature")
+
+    # The same change's file (today, same name) grows; nothing to add once it has everything.
+    sc.write(r["path"], r["text"])
+    cre.write_text(_cre_table("C_EXAMPLE_THING_TAB", cols + [("C_EXTRA", "NUMBER")]), "utf-8")
+    os.utime(cre, (model.stat().st_mtime + 20,) * 2)
+    again = await sc.cdb("CExampleThing", "Add note")
+    assert again["update"] and again["path"] == r["path"] and "C_EXTRA" in again["diff"], again["notes"]
+    assert not [ln for ln in again["diff"].splitlines() if ln.startswith("+") and "C_NOTE" in ln]
+
+
 # -- generation --
 
 @pytest.fixture

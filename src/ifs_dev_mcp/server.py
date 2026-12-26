@@ -21,7 +21,7 @@ from .codegen import Codegen, version_report
 from .depmap import Depmap, DepmapError
 from .docs import Docs
 from .examples import Examples, ExamplesError
-from .scaffold import Scaffold, ScaffoldError, attribute_xml, reference_xml, use_pairs
+from .scaffold import Scaffold, ScaffoldError, attribute_xml, custom_delete_note, reference_xml, use_pairs
 from .stdio import run_stdio
 
 settings = config.load()
@@ -365,7 +365,9 @@ async def scaffold_cust_file(
     below is its own generated base, so generate its -Cust.entity first; the stub also
     includes bodies (no @Override) for every method that base declares without one
     (state-machine actions and conditions, custom reference checks), which the -Cust.plsql
-    must implement. `projection` names the projection
+    must implement. For an entity, it also stubs the check and delete methods its
+    -Cust.entity names in DELETE_BEHAVIOUR_CUSTOM (CUSTOM/CUSTOMLIST references) that neither
+    the file nor Core has. `projection` names the projection
     of a new client. With write=True the file is written to the Cust workspace (CRLF, no
     BOM) if it doesn't exist yet; otherwise the content is returned for you to write. History
     lines are signed with the `sign` setting (the placeholder SIGN when it isn't set).
@@ -516,14 +518,18 @@ def scaffold_reference(
     reference. `delete_behaviour`: NOCHECK, CASCADE, CUSTOM, CUSTOMLIST, or omit for
     restricted. CUSTOM and CUSTOMLIST need `delete_custom` [check method, delete method]
     (DELETE_BEHAVIOUR_CUSTOM; either may be empty, not both), methods of this entity's .plsql
-    that take key_list_. `view_reference` for a `viewreference` (IS_VIEW_REFERENCE 1).
+    that take the deleted target row's keys: CUSTOM as one key_list_ IN VARCHAR2, CUSTOMLIST
+    one VARCHAR2 per key (scaffold_cust_file kind=plsql stubs them). `view_reference` for a
+    `viewreference` (IS_VIEW_REFERENCE 1).
     `properties`, e.g. {"DYNAMIC_COMPONENT_REFERENCE": "EXAMPLE"} when the target is in an
     optional component.
     """
     try:
         use = use_pairs(use_columns, use_aliases, use_labels)
-        return reference_xml(name, to_entity, keys, target_keys, use, delete_behaviour, parent, properties,
-                             view_reference=view_reference, delete_custom=delete_custom)
+        x = reference_xml(name, to_entity, keys, target_keys, use, delete_behaviour, parent, properties,
+                          view_reference=view_reference, delete_custom=delete_custom)
+        notes = "".join(f"- {n}\n" for n in custom_delete_note(x))
+        return f"{notes}\n{x}" if notes else x
     except ScaffoldError as e:
         return f"scaffold_reference: {e}"
 

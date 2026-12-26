@@ -41,7 +41,8 @@ docs = 'C:\path\to\IFS-Dev-Docs-Vault'
 # to SKILL.md), in the server instructions, and in the notes of the scaffolding tools for those
 # file types. The skills describe what IFS supports; a preference only chooses between valid
 # options. A value is a named option or a short rule in your own words. Known names go with
-# their skills (below); any other name goes with every skill. To pick the skills yourself:
+# their skills (below); any other name goes with every IFS skill (marble-*). To pick the
+# skills yourself (this can also name a non-IFS skill):
 #   my_rule = { rule = "...", skills = ["marble-client", "marble-fragment"] }
 # Keep this section at the end of the file: keys after [preferences] belong to it.
 # [preferences]

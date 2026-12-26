@@ -151,9 +151,9 @@ A value is a named option or a short rule in your own words. Each preference goe
 | `ui_structure` | `fragments`: several fragments included into fewer projections and clients. `projections`: one projection and one client per feature area | `marble-client`, `marble-projection`, `marble-fragment` |
 | `value_lists` | `lookups`: a lookup entity over an enumeration, even for values that won't change. `enumerations`: an enumeration for a fixed list | `marble-entity`, `marble-enumeration` |
 | `cdb` | `per_feature`: one `.cdb` for all of a feature's database changes. `per_entity`: one per entity change | `marble-views-storage` |
-| any other name | none: the text is the rule | every skill |
+| any other name | none: the text is the rule | every IFS skill (`marble-*`) |
 
-To choose the skills for a rule, use a table: `naming = { rule = "...", skills = ["marble-client", "marble-fragment"] }`.
+Other skills in the vault, such as `obsidian-markdown`, get no preference unless a table names them. To choose the skills for a rule, use a table: `naming = { rule = "...", skills = ["marble-client", "marble-fragment"] }`.
 
 ## How it works
 

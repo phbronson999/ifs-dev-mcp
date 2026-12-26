@@ -23,7 +23,7 @@ def test_parse_named_options_rules_and_tables():
     assert "marble-fragment" in by["ui_structure"].skills
     assert by["value_lists"].rule == "Always a lookup."  # not a named option: the user's own words
     assert by["value_lists"].skills == ("marble-entity", "marble-enumeration")
-    assert by["history"].skills == ()  # unknown name: every skill
+    assert by["history"].skills == ()  # unknown name: every IFS skill
     assert by["naming"].skills == ("marble-client",)
 
 
@@ -40,7 +40,14 @@ def test_matching():
     assert [p.name for p in preferences.for_kind(prefs, "cdb")] == ["history"]
     assert preferences.skill_section([]) == preferences.instructions_section([]) == ""
     assert "- ui_structure (marble-client, marble-projection, marble-fragment):" in preferences.instructions_section(prefs)
-    assert "- history (every skill):" in preferences.instructions_section(prefs)
+    assert "- history (every IFS skill (marble-*)):" in preferences.instructions_section(prefs)
+
+
+def test_preference_without_skills_goes_with_ifs_skills_only():
+    prefs, _ = preferences.parse({**RAW, "notes": {"rule": "Use callouts.", "skills": ["obsidian-markdown"]}})
+    assert [p.name for p in preferences.for_skill(prefs, "marble-plsql")] == ["history"]
+    assert [p.name for p in preferences.for_skill(prefs, "obsidian-markdown")] == ["notes"]
+    assert preferences.for_skill(prefs, "defuddle") == []
 
 
 def test_read_skill_appends_matching_preferences(tmp_path):
@@ -60,6 +67,10 @@ def test_read_skill_appends_matching_preferences(tmp_path):
     assert d.read_skill("marble-client", "references/more.md") == "more"
     assert "value_lists" in d.read_skill("marble-entity") and "ui_structure" not in d.read_skill("marble-entity")
     assert d.read_skill("marble-client").count("## User design preferences") == 1
+    vault = tmp_path / ".claude" / "skills" / "obsidian-markdown"
+    vault.mkdir()
+    (vault / "SKILL.md").write_text("markdown body\n", "utf-8")
+    assert d.read_skill("obsidian-markdown") == "markdown body\n"
     assert Docs(Settings(docs=str(tmp_path))).read_skill("marble-client") == "---\nname: marble-client\ndescription: x\n---\nbody\n"
 
 

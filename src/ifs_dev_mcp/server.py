@@ -379,25 +379,51 @@ async def scaffold_cust_file(
 
 
 @mcp.tool()
-async def scaffold_cdb(entity: str, description: str | None = None, component: str | None = None, write: bool = False) -> str:
-    """The .cdb database change script for a Cust entity change. Cust components don't deploy the
-    generated .cre, so new tables and new columns on Core tables only reach the database this way.
+async def scaffold_cdb(
+    entity: str | None = None,
+    description: str | None = None,
+    component: str | None = None,
+    write: bool = False,
+    entities: list[str] | None = None,
+) -> str:
+    """The .cdb database change script for a feature's Cust entities. Cust components don't
+    deploy the generated .cre, so new tables and new columns on Core tables only reach the
+    database this way.
 
-    `entity`: the entity (CustomerOrder, CExampleThing), without -Cust. Write and `generate` its
-    -Cust.entity (and -Cust.storage, if any) first: the script is built from the generated .cre.
-    For a Core entity it has only what the Cust layer adds (columns, indexes, sequences; Core's
-    own table is generated separately to compare). For a new Cust entity it has the whole table.
-    Anything an existing .cdb in the workspace already creates is left out. `description` names
-    the file (<MMDDYY>_<Description>_<Component>.cdb, default the entity name); give `component`
-    only for a new Cust entity that isn't in the workspace yet. With write=True the file is
-    written if it doesn't exist. The history line is signed with the `sign` setting (the
-    placeholder SIGN when it isn't set). See the marble-views-storage skill.
+    One .cdb per feature is the norm: give the feature's entities in `entities` (or one in
+    `entity`), without -Cust, and `description`, the feature name, which names the file
+    (<MMDDYY>_<Description>_<Component>.cdb; required with several entities, default the entity
+    name). Write and `generate` each -Cust.entity (and -Cust.storage, if any) first: the script is
+    built from the generated .cre files. For a Core entity it has only what the Cust layer adds
+    (columns, indexes, sequences; Core's own table is generated separately to compare); for a new
+    Cust entity, the whole table. Each table is followed by its indexes and sequences, parents
+    before children, with one history line per entity. Anything an existing .cdb in the
+    workspace already creates is left out.
+
+    A feature keeps its .cdb for good: when the feature's .cdb exists (any date, found by
+    `description`; without one, for a new Cust entity, the .cdb that creates its table), the
+    result extends it instead of starting a new file. New columns go into the table's own
+    Create_Or_Replace_Table block, new tables at the end, and a new history line on top. Give
+    `component` only for a new Cust entity that isn't in the workspace yet. With write=True a new
+    file is written, or the feature's .cdb is updated in place; otherwise the content (or, for an
+    existing .cdb, the changes as a diff) is returned. History lines are signed with the `sign`
+    setting (the placeholder SIGN when it isn't set). See the marble-views-storage skill.
     """
+    names = ([entity] if entity else []) + list(entities or [])
     try:
-        r = await scaffold.cdb(entity, description, component)
+        r = await scaffold.cdb(names, description, component)
         notes = "\n".join(f"- {n}" for n in r["notes"])
+        cres = ", ".join(str(p) for p in r["cre"])
         if not r["text"]:
-            return f"No .cdb needed (from {r['cre']}).\n{notes}"
+            return f"No .cdb needed (from {cres}).\n{notes}"
+        if r["update"]:
+            if write:
+                await asyncio.to_thread(scaffold.extend, r["path"], r["text"])
+                head = f"Updated {r['path']}"
+            else:
+                head = f"File: {r['path']} (exists; not changed: apply the diff, or call again with write=True)"
+            where = "\n".join(f"- {w}" for w in r["where"])
+            return f"{head}\nFrom {cres}\n{notes}\nChanges:\n{where}\n\n{r['diff']}"
         if write and not r["path"].exists():
             await asyncio.to_thread(scaffold.write, r["path"], r["text"])
             head = f"Wrote {r['path']}"
@@ -405,7 +431,7 @@ async def scaffold_cdb(entity: str, description: str | None = None, component: s
             head = f"File: {r['path']}" + (" (exists)" if r["path"].exists() else " (not written; write it there)")
     except ScaffoldError as e:
         return f"scaffold_cdb: {e}"
-    return f"{head}\nFrom {r['cre']}\n{notes}\n\n{r['text']}"
+    return f"{head}\nFrom {cres}\n{notes}\n\n{r['text']}"
 
 
 @mcp.tool()

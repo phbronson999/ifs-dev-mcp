@@ -15,11 +15,13 @@ from __future__ import annotations
 
 import asyncio
 import datetime as dt
+import difflib
 import os
 import re
 import shutil
 from dataclasses import dataclass
 from pathlib import Path
+from xml.etree import ElementTree as ET
 from xml.sax.saxutils import escape
 
 from . import cdb, preferences
@@ -235,6 +237,52 @@ def reference_xml(
         out.append(f"{i2}</USE_DEFINITIONS>")
     out.append(f"{indent}</ASSOCIATION>")
     return "\n".join(out)
+
+
+# --------------------------------------------------------------------------------------
+# .cdb helpers
+# --------------------------------------------------------------------------------------
+
+
+def _references(models: list[Path]) -> set[str]:
+    """The entities the model files' associations (references and parents) point to."""
+    out: set[str] = set()
+    for m in models:
+        try:
+            root = ET.parse(m).getroot()
+        except (ET.ParseError, OSError):
+            continue
+        for el in root.iter():
+            if el.tag.rsplit("}", 1)[-1] == "ASSOCIATION":
+                for child in el:
+                    if child.tag.rsplit("}", 1)[-1] == "TO_ENTITY" and (child.text or "").strip():
+                        out.add(child.text.strip().lower())
+    return out
+
+
+def _parents_first(units: list[dict]) -> tuple[list[dict], list[str]]:
+    """The entities ordered so that each comes after the ones among them it references (its
+    parent included), otherwise in the order given. Also returns the entities in a cycle."""
+    names = {u["name"].lower() for u in units}
+    deps = {u["name"].lower(): (u["refs"] & names) - {u["name"].lower()} for u in units}
+    placed: list[dict] = []
+    seen: set[str] = set()
+    left = list(units)
+    while left:
+        nxt = next((u for u in left if deps[u["name"].lower()] <= seen), None)
+        if nxt is None:  # a cycle: keep the rest in the order given
+            return placed + left, [u["name"] for u in left]
+        placed.append(nxt)
+        seen.add(nxt["name"].lower())
+        left.remove(nxt)
+    return placed, []
+
+
+def _cdb_history(unit: dict, new: list[cdb.Block]) -> str:
+    if not unit["core"]:
+        return f"added {', '.join(b.name for b in new)}"
+    return ("added " + ", ".join([c.lower() for b in new if b.is_table for c in b.columns]
+                                 + [b.name for b in new if not b.is_table]) + f" to {unit['name']}")
 
 
 # --------------------------------------------------------------------------------------
@@ -515,12 +563,98 @@ class Scaffold:
         notes += self._preference_notes(kind)
         return {"path": path, "text": text, "exists": exists, "notes": notes, "extends": core, "companion": companion}
 
-    async def cdb(self, name: str, description: str | None = None, component: str | None = None) -> dict:
-        """A .cdb for what generating the entity's -Cust.entity added to the database: the whole
-        table for a new Cust entity, only the Cust columns, indexes and sequences for a Core one.
-        Reads the generated .cre, so generate the entity first."""
-        if name.endswith("-Cust"):
-            name = name[:-5]
+    async def cdb(self, names: str | list[str], description: str | None = None, component: str | None = None) -> dict:
+        """The .cdb for what generating the entities' -Cust.entity files added to the database: the
+        whole table for a new Cust entity, only the Cust columns, indexes and sequences for a Core
+        one. Reads the generated .cre files, so generate the entities first.
+
+        A feature keeps one .cdb: several entities go in one file, parents first, and when the
+        feature's .cdb exists (found by `description`, or for one new Cust entity, the .cdb that
+        creates its table) the result extends it instead of starting a new dated file."""
+        names = [names] if isinstance(names, str) else list(names)
+        names = list(dict.fromkeys(n[:-5] if n.endswith("-Cust") else n for n in names if n.strip()))
+        if not names:
+            raise ScaffoldError("give the entity, or the entities of the feature")
+        if len(names) > 1 and not (description or "").strip():
+            raise ScaffoldError("several entities go in one .cdb named for the feature: give description")
+        units = [await self._cdb_unit(n, component) for n in names]
+        comps = sorted({u["comp"] for u in units})
+        if len(comps) > 1:
+            raise ScaffoldError(f"the entities are in different components ({', '.join(comps)}): a .cdb belongs "
+                                "to one component, so make one per component")
+        comp = comps[0]
+        c = comp.lower()
+        cust = Path(self.s.cust)
+        folder = cust / c / "source" / c / "database"
+        done = await asyncio.to_thread(cdb.read_cdbs, cust)
+        notes: list[str] = []
+        units, cycle = _parents_first(units)
+        if cycle:
+            notes.append(f"{', '.join(cycle)} reference each other, so they stay in the order given.")
+        elif len(units) > 1 and [u["name"] for u in units] != names:
+            notes.append(f"Ordered parents before children: {', '.join(u['name'] for u in units)}.")
+
+        target, others = None, []
+        if description:
+            target, others = cdb.feature_file(folder, description, comp)
+        elif not units[0]["core"]:
+            target, others = self._home_cdb(units[0], folder, done)
+        if not target and not description:
+            target, others = cdb.feature_file(folder, names[0], comp)
+        if others:
+            notes.append(f"Also for this feature: {', '.join(p.name for p in others)}. Extending the newest, "
+                         f"{target.name}.")
+
+        groups: list[list[cdb.Block]] = []
+        history: list[str] = []
+        for u in units:
+            notes += u["notes"]
+            new, skipped = cdb.changes(u["blocks"], u["base"], done)
+            for f, items in skipped.items():
+                if not target or f != target.name:
+                    notes.append(f"Already in {f}, so left out: {', '.join(items)}.")
+            for col, f in cdb.redefined(u["blocks"], u["base"], done):
+                notes.append(f"{f} creates {col} with another definition than {u['name']}'s generated .cre. "
+                             "Changing an existing column needs care: this tool leaves it as it is.")
+            if new:
+                groups.append(new)
+                history.append(_cdb_history(u, new))
+        cres = [u["cre"] for u in units]
+        if not groups:
+            notes.insert(0, "Nothing to add: the database already gets everything "
+                         + ("these entities' generated .cre files have" if len(units) > 1 else "this entity's generated .cre has")
+                         + (" beyond Core." if all(u["core"] for u in units) else "."))
+            return {"path": None, "text": None, "notes": notes, "cre": cres, "update": False, "where": [], "diff": ""}
+        if target:
+            raw = target.read_bytes()
+            try:
+                old = raw.decode("utf-8")
+            except UnicodeDecodeError:
+                raise ScaffoldError(f"{target} isn't UTF-8, so it can't be extended safely: add the changes by hand") from None
+            text, where = cdb.extend(old, groups, history, sign=self.s.sign)
+            diff = "".join(difflib.unified_diff(old.replace("\r\n", "\n").splitlines(True),
+                                                text.replace("\r\n", "\n").splitlines(True),
+                                                target.name, target.name, n=2))
+            notes.insert(0, f"{target.name} is this feature's .cdb: these changes extend it.")
+        else:
+            path = folder / cdb.file_name(description or names[0], comp)
+            text, where, diff = cdb.render([b for g in groups for b in g], path.name, comp, history, sign=self.s.sign), [], ""
+        if not self.s.sign.strip():
+            notes.append(SIGN_NOTE)
+        notes += self._preference_notes("cdb")
+        return {"path": target or path, "text": text, "notes": notes, "cre": cres, "update": bool(target),
+                "where": where, "diff": diff}
+
+    def _home_cdb(self, unit: dict, folder: Path, done: list[tuple[Path, list]]) -> tuple[Path | None, list[Path]]:
+        """For a new Cust entity: the .cdb in its component that creates its table."""
+        tables = {b.table for b in unit["blocks"] if b.is_table}
+        found = [p for p, blocks in done if p.parent == folder
+                 and any(b.is_table and b.table in tables and "ROWVERSION" in b.columns for b in blocks)]
+        found.sort(key=cdb._file_date, reverse=True)
+        return (found[0], found[1:]) if found else (None, [])
+
+    async def _cdb_unit(self, name: str, component: str | None) -> dict:
+        """One entity's generated .cre blocks (and Core's, for a Core entity), for a .cdb."""
         core = self.core_model(name, "entity")
         cust = Path(self.s.cust)
         if core:
@@ -550,25 +684,8 @@ class Scaffold:
             if changed:
                 notes.append("These Core columns get a different definition from the Cust layer: "
                              + ", ".join(changed) + ". Check that you mean to change them in the database.")
-        new, skipped = cdb.changes(blocks, base, await asyncio.to_thread(cdb.read_cdbs, cust))
-        for f, items in skipped.items():
-            notes.append(f"Already in {f}, so left out: {', '.join(items)}.")
-        desc = description or name
-        path = cust / c / "source" / c / "database" / cdb.file_name(desc, comp)
-        if not new:
-            notes.insert(0, "Nothing to add: the database already gets everything this entity's generated .cre has"
-                         + (" beyond Core." if core else "."))
-            return {"path": None, "text": None, "notes": notes, "cre": cre}
-        what = (f"added {', '.join(b.name for b in new)}" if not core else
-                "added " + ", ".join([c_.lower() for b in new if b.is_table for c_ in b.columns]
-                                     + [b.name for b in new if not b.is_table]) + f" to {name}")
-        text = cdb.render(new, path.name, comp, what, sign=self.s.sign)
-        if path.exists():
-            notes.insert(0, f"{path} already exists: add these blocks to it, or pass another description.")
-        if not self.s.sign.strip():
-            notes.append(SIGN_NOTE)
-        notes += self._preference_notes("cdb")
-        return {"path": path, "text": text, "notes": notes, "cre": cre}
+        return {"name": name, "comp": comp, "core": core, "cre": cre, "blocks": blocks, "base": base,
+                "notes": notes, "refs": _references([p for p in (model, core) if p])}
 
     def _preference_notes(self, kind: str) -> list[str]:
         """The user's design preferences that go with this file type's skill."""
@@ -669,3 +786,10 @@ class Scaffold:
             raise ScaffoldError(f"{path} already exists; not overwritten")
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(text.replace("\r\n", "\n").replace("\n", "\r\n").encode("utf-8"))
+
+    def extend(self, path: Path, text: str) -> None:
+        """Replace an existing file with its extended text (as `scaffold.cdb` returns it: the
+        file's own line endings and encoding kept)."""
+        if not path.is_file():
+            raise ScaffoldError(f"{path} doesn't exist")
+        path.write_bytes(text.encode("utf-8"))

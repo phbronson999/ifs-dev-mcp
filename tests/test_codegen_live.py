@@ -12,7 +12,7 @@ from ifs_dev_mcp.codegen import Codegen
 # The user's preferences and sign would change what the tools write (see conftest).
 S = dataclasses.replace(config.load(), preferences={}, sign="")
 NOT_CONFIGURED = [p for p in S.problems() if not p.startswith(("ifsdep", "index", "docs"))]
-pytestmark = pytest.mark.skipif(bool(NOT_CONFIGURED), reason="code generator not configured")
+pytestmark = [pytest.mark.live, pytest.mark.skipif(bool(NOT_CONFIGURED), reason="code generator not configured")]
 
 PLSQL = """\
 -----------------------------------------------------------------------------

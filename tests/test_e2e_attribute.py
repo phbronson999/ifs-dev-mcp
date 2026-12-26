@@ -15,10 +15,10 @@ from mcp.client.stdio import stdio_client
 from ifs_dev_mcp import config
 
 S = config.load()
-pytestmark = pytest.mark.skipif(
+pytestmark = [pytest.mark.live, pytest.mark.skipif(
     bool([p for p in S.problems() if not p.startswith(("ifsdep", "index", "docs"))]),
     reason="code generator not configured",
-)
+)]
 
 ATTR = "CDeliveryNote"
 

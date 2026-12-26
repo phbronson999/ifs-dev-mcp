@@ -6,6 +6,9 @@ git worktree without PYTHONPATH silently imports (and tests) the main checkout's
 Tests that check what the tools write don't use the user's design preferences or sign: in
 process they use `config.load()` with those cleared, and a server under test gets
 `isolated_env`.
+
+A run that ends with fewer tests reported than were selected fails, and says so on its last
+line (two full runs once reported "58 passed" of 113 with nothing else shown).
 """
 import json
 import os
@@ -43,3 +46,33 @@ def isolated_env(tmp_path):
     cfg.write_text("".join(f"{k} = {_toml_value(v)}\n" for k, v in vars(s).items()
                            if k not in ("preferences", "sign")), "utf-8")
     return {**os.environ, "PYTHONPATH": str(_repo_src), "IFS_DEV_MCP_CONFIG": str(cfg), "IFS_DEV_MCP_SIGN": ""}
+
+
+_RESULTS = ("passed", "failed", "skipped", "xfailed", "xpassed", "error")
+
+
+def _ran(config) -> tuple[int, int] | None:
+    tr = config.pluginmanager.get_plugin("terminalreporter")
+    session = getattr(config, "_ifs_session", None)
+    if tr is None or session is None or config.option.collectonly:
+        return None
+    ran = {r.nodeid for k in _RESULTS for r in tr.stats.get(k, []) if getattr(r, "nodeid", None)}
+    return len(ran), len(session.items)
+
+
+def pytest_sessionstart(session):
+    session.config._ifs_session = session
+
+
+def pytest_sessionfinish(session, exitstatus):
+    counts = _ran(session.config)
+    if counts and counts[0] < counts[1] and exitstatus == 0 and not session.shouldstop:
+        session.exitstatus = pytest.ExitCode.TESTS_FAILED
+
+
+def pytest_unconfigure(config):
+    counts = _ran(config)
+    if counts and counts[0] < counts[1]:
+        tr = config.pluginmanager.get_plugin("terminalreporter")
+        tr.write_line(f"INCOMPLETE RUN: only {counts[0]} of {counts[1]} selected tests reported a result. "
+                      "Look above for an interruption (KeyboardInterrupt, Exit) and run again.", red=True, bold=True)

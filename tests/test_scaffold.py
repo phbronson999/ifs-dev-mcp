@@ -19,7 +19,11 @@ from ifs_dev_mcp.scaffold import (Scaffold, ScaffoldError, _parents_first, _refe
 # The user's preferences and sign would change what the tools write (see conftest).
 S = dataclasses.replace(config.load(), preferences={}, sign="")
 LIVE = not [p for p in S.problems() if not p.startswith(("ifsdep", "index", "docs"))]
-live = pytest.mark.skipif(not LIVE, reason="code generator not configured")
+_needs_generator = pytest.mark.skipif(not LIVE, reason="code generator not configured")
+
+
+def live(test):
+    return pytest.mark.live(_needs_generator(test))
 
 
 # -- snippets --

@@ -349,8 +349,9 @@ async def scaffold_cust_file(
 
     `kind`: entity, enumeration, utility, plsql, plsvc, views, storage, projection or client.
     `name`: the unit (CustomerOrder, CExampleThing), without -Cust. If Core has a unit of that
-    name, the file extends it (component comes from Core); otherwise give `component` for a
-    new Cust unit. For plsql, `overrides` lists methods to override (e.g. Check_Insert___,
+    name, the file extends it (component comes from Core); for a Cust unit whose -Cust model
+    file is already in the workspace, component comes from that file; otherwise give
+    `component` for a new Cust unit. For plsql, `overrides` lists methods to override (e.g. Check_Insert___,
     Insert___): each stub copies the exact signature from the layer below (Core source, or
     IFS's generated base, which may take a few seconds to produce the first time) with
     @Override and super(...), placed in the right section. For a new Cust entity the layer

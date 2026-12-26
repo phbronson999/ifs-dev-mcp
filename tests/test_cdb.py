@@ -102,3 +102,12 @@ def test_new_table_keeps_everything_and_renders_like_the_workspace():
 def test_changed_core_column_is_reported():
     wider = CUST.replace("'NAME', 'VARCHAR2(100)'", "'NAME', 'VARCHAR2(200)'")
     assert cdb.changed_from_core(cdb.parse(wider), cdb.parse(CORE)) == ["NAME"]
+
+
+def test_history_line_is_signed_when_sign_is_set():
+    new, _ = cdb.changes(cdb.parse(CORE), None, [])
+    day = dt.date(2026, 12, 15)
+    signed = cdb.render(new, "x.cdb", "EXAMPLE", "added EXAMPLE_THING_TAB", day, sign="JoDoe")
+    assert "--  121526  JoDoe   added EXAMPLE_THING_TAB" in signed.splitlines()
+    unsigned = cdb.render(new, "x.cdb", "EXAMPLE", "added EXAMPLE_THING_TAB", day, sign="  ")
+    assert "--  121526  SIGN    added EXAMPLE_THING_TAB" in unsigned.splitlines()

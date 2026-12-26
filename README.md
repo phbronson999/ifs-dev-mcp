@@ -73,6 +73,8 @@ Clone the vault repo (internal), or use **Download as Obsidian vault** on the [d
 
 Copy `config.example.toml` (from the release, or [here](config.example.toml)) to `%LOCALAPPDATA%\ifs-dev-mcp\config.toml` and set at least `java`, `cust`, `core` and `docs`. Any setting can also be an environment variable, `IFS_DEV_MCP_<KEY>` (for example `IFS_DEV_MCP_GEN_MODE`).
 
+Set `sign` to your signature, and the history lines of scaffolded files and `.cdb` scripts are signed with it. Without it they get the placeholder `SIGN`, and the scaffolding tools remind you to replace it.
+
 The example starts in shadow mode (see [Start in shadow mode](#start-in-shadow-mode)).
 
 Optionally, add your design preferences (see [Design preferences](#design-preferences)).
@@ -100,7 +102,7 @@ Or for one project only, a `.mcp.json` in the folder you start Claude Code from:
 
 ### 7. Check it
 
-Run `%LOCALAPPDATA%\ifs-dev-mcp\bin\ifs-dev-mcp.exe --status`, or ask the agent to run the `status` tool. It lists every path, any configuration problem (a missing Java included), the generator's version and target, how many Core components the solution set leaves out, and the state of the dependency index.
+Run `%LOCALAPPDATA%\ifs-dev-mcp\bin\ifs-dev-mcp.exe --status`, or ask the agent to run the `status` tool. It lists every path, any configuration problem (a missing Java included), whether `sign` is set, the generator's version and target, how many Core components the solution set leaves out, and the state of the dependency index.
 
 ## Start in shadow mode
 

@@ -779,6 +779,7 @@ class Method:
 
 
 _METHOD = re.compile(r"^(PROCEDURE|FUNCTION)\s+([A-Za-z0-9_]+)\b", re.I | re.M)
+_RETURN = re.compile(r"\bRETURN\b", re.I)
 
 
 def _split_params(text: str) -> list[str]:
@@ -838,7 +839,10 @@ def find_methods(text: str, name: str | None, specs: bool = False) -> list[Metho
             continue
         sig = "\n".join(sig_lines)
         code = "\n".join(_code(ln) for ln in sig_lines)
-        inner = code[code.find("(") + 1: code.rfind(")")] if "(" in code.split("RETURN")[0] else ""
+        # parameters sit before the RETURN keyword (any case; not inside a string literal)
+        ret = _RETURN.search(re.sub(r"'[^']*'", lambda q: "'" * len(q.group()), code))
+        head = code[:ret.start()] if ret else code
+        inner = head[head.find("(") + 1: head.rfind(")")] if "(" in head else ""
         section = next((t for i, t in reversed(marks) if i < start), None)
         out.append(Method(m.group(2), sig, _split_params(inner), m.group(1).upper() == "FUNCTION", section, start + 1,
                           body))

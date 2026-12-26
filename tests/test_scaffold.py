@@ -497,6 +497,24 @@ async def test_value_list_is_a_lookup_when_the_user_prefers_lookups(tmp_path):
         await plain.file("lookup", "CustomerOrder")
 
 
+async def test_both_lookup_tools_write_the_same_skeleton_and_seed_note(tmp_path):
+    sc = Scaffold(dataclasses.replace(S, cust=str(tmp_path / "workspace"), core=""))
+    skeleton = await sc.file("lookup", "CExampleColor", component="APPSRV")
+    attrs = [{"name": "ExampleColor", "datatype": "TEXT(10)", "flags": "KMI-L"},
+             {"name": "ClientValue", "datatype": "TEXT(35)", "flags": "A-IU-"},
+             {"name": "SeqNo", "datatype": "NUMBER", "flags": "A-IU-"}]
+    r = sc.new_entity("CExampleColor", "APPSRV", attrs, kind="lookup")
+    assert r["text"] == skeleton["text"]
+    seed = next(n for n in r["notes"] if ".ins" in n)
+    assert "INSERT INTO C_EXAMPLE_COLOR_TAB (EXAMPLE_COLOR, CLIENT_VALUE, SEQ_NO, ROWVERSION, ROWSTATE)" in seed
+    # Without SeqNo there is no sort column, and a note says so; a given validity is kept.
+    r = sc.new_entity("CExampleSize", "APPSRV", attrs[:2], kind="lookup", validity="DateInterval")
+    assert "<DB_OBJVERSION_STYLE>number</DB_OBJVERSION_STYLE>" in r["text"] and "DB_SORT_COLUMN" not in r["text"]
+    assert "<VALIDITY>DateInterval</VALIDITY>" in r["text"] and any("SeqNo" in n for n in r["notes"])
+    assert "(EXAMPLE_COLOR, CLIENT_VALUE, ROWVERSION) SELECT" in next(n for n in r["notes"] if ".ins" in n)
+    assert not any(".ins" in n for n in sc.new_entity("CExampleThing", "APPSRV", attrs)["notes"])
+
+
 async def test_history_line_uses_the_configured_sign(tmp_path):
     ws = tmp_path / "workspace"
     base = dataclasses.replace(S, cust=str(ws), core="")

@@ -558,8 +558,10 @@ async def scaffold_entity(
     Core entity or an existing -Cust.entity, use scaffold_entity_additions instead.
 
     `name`: the new entity (CExampleThing); `component`: its component (EXAMPLE). `kind`:
-    normal, or lookup (adds DB_IMPLEMENTATION lookup; attributes typed by it are
-    LOOKUP(<name>)). `properties`: entity-level code generation properties in UPPER_SNAKE.
+    normal, or lookup (attributes typed by it are LOOKUP(<name>)): adds the lookup properties
+    and validity scaffold_cust_file kind=lookup writes (DB_IMPLEMENTATION lookup,
+    DB_OBJVERSION_STYLE number, DB_SORT_COLUMN SEQ_NO with a SeqNo attribute, validity
+    ActiveHiddenBlocked unless given) and a note on seeding its values in a .ins. `properties`: entity-level code generation properties in UPPER_SNAKE.
     `validity`: ActiveHiddenBlocked, ActiveBlocked, ActiveHidden or DateInterval.
 
     `attributes`, keys first: {name, datatype, flags, length, precision, format, enumeration,

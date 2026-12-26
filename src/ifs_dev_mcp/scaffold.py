@@ -9,6 +9,7 @@ Override stubs copy the exact signature from the layer below: the Cust workspace
 that exist only in generated code need a reference generation: the unit's Core files are copied
 into a private reference workspace and generated there, because the generator writes its output
 next to the real folder of the file it generates (never generate a Core file in place).
+A new Cust entity has no Core files: its own generated -Base.plsql (in build/gen) is the layer below.
 """
 
 from __future__ import annotations
@@ -246,6 +247,7 @@ class Method:
     is_function: bool
     section: str | None  # template section it sits in, if the file has markers
     line: int
+    body: bool = True  # False: declared without a body (the layer above must implement it)
 
 
 _METHOD = re.compile(r"^(PROCEDURE|FUNCTION)\s+([A-Za-z0-9_]+)\b", re.I | re.M)
@@ -268,16 +270,18 @@ def _split_params(text: str) -> list[str]:
     return [p.strip().split()[0] for p in out if p.strip()]
 
 
-def find_methods(text: str, name: str) -> list[Method]:
-    """Declarations (with bodies) of `name` in PL/SQL source."""
+def find_methods(text: str, name: str | None, specs: bool = False) -> list[Method]:
+    """Declarations (with bodies) of `name` in PL/SQL source; every method when `name` is None.
+    With `specs`, declarations without a body (`PROCEDURE X (...);`) too, with body=False."""
     lines = text.splitlines()
     marks = [(i, m.group(1)) for i, ln in enumerate(lines) if (m := re.match(r"^-{20} (.+?) -+\s*$", ln))]
     out = []
     for m in _METHOD.finditer(text):
-        if m.group(2).lower() != name.lower():
+        if name is not None and m.group(2).lower() != name.lower():
             continue
         start = text.count("\n", 0, m.start())
         sig_lines = []
+        body = True
         for ln in lines[start:start + 80]:
             if re.match(r"^\s*(IS|AS)\b", ln, re.I):
                 break
@@ -286,15 +290,30 @@ def find_methods(text: str, name: str) -> list[Method]:
             if stripped != ln:  # 'RETURN x IS' on one line
                 break
             if ln.rstrip().endswith(";"):  # a spec, not a body
-                sig_lines = []
+                body = False
+                sig_lines[-1] = sig_lines[-1][:-1].rstrip()
                 break
-        if not sig_lines:
+        if not sig_lines or (not body and not specs):
             continue
         sig = "\n".join(sig_lines)
         inner = sig[sig.find("(") + 1: sig.rfind(")")] if "(" in sig.split("RETURN")[0] else ""
         section = next((t for i, t in reversed(marks) if i < start), None)
-        out.append(Method(m.group(2), sig, _split_params(inner), m.group(1).upper() == "FUNCTION", section, start + 1))
+        out.append(Method(m.group(2), sig, _split_params(inner), m.group(1).upper() == "FUNCTION", section, start + 1,
+                          body))
     return out
+
+
+def unimplemented(text: str) -> list[Method]:
+    """Methods a generated -Base.plsql declares without a body anywhere in the file: state-machine
+    actions and conditions (Enter_<State>___, ...), custom reference checks (Check_<Ref>_Ref___).
+    The unit's own .plsql must implement them."""
+    found = find_methods(text, None, specs=True)
+    bodies = {m.name.lower() for m in found if m.body}
+    out: dict[str, Method] = {}
+    for m in found:
+        if not m.body and m.name.lower() not in bodies:
+            out.setdefault(m.name.lower(), m)
+    return list(out.values())
 
 
 def section_for(name: str) -> str:
@@ -311,6 +330,13 @@ def override_stub(m: Method) -> str:
     call = f"super({', '.join(m.params)})"
     body = f"   RETURN {call};" if m.is_function else f"   {call};"
     return "\n".join(["@Override", m.signature, "IS", "BEGIN", body, f"END {m.name};"])
+
+
+def implementation_stub(m: Method) -> str:
+    """A body for a method the generated base declares without one (no @Override: nothing below
+    it to call)."""
+    body = "   RETURN NULL;" if m.is_function else "   NULL;"
+    return "\n".join([m.signature, "IS", "BEGIN", body, f"END {m.name};"])
 
 
 # --------------------------------------------------------------------------------------
@@ -427,8 +453,14 @@ class Scaffold:
             raise ScaffoldError(f"reference generation of {name} produced no {gen.name}: {str(res)[:300]}")
         return gen
 
+    def _generated_base(self, comp: str, name: str) -> Path:
+        """The unit's own generated -Base.plsql (from generating its -Cust model file)."""
+        c = comp.lower()
+        return self.s.gen_root / "db" / c / "database" / c / f"{name}-Base.plsql"
+
     async def signature(self, name: str, method: str, comp: str, core_model: Path | None, model_kind: str) -> tuple[Method | None, str]:
-        """Find `method` in the layers below Cust. Returns (method, where)."""
+        """Find `method` in the layers below Cust. Returns (method, where); when it isn't found,
+        `where` is empty or says why (for a new Cust entity: its base isn't generated yet)."""
         core_root = Path(self.s.core)
         sources = []
         if core_model:
@@ -443,6 +475,18 @@ class Scaffold:
             ms = find_methods(base.read_text("utf-8", errors="replace"), method)
             if ms:
                 return ms[0], f"generated {base.name}:{ms[0].line}"
+        if not core_model and model_kind == "entity":
+            # A new Cust entity: nothing in Core, so the layer below is its own generated base.
+            base, model = self._generated_base(comp, name), self._cust_path(comp, name, "entity")
+            if not base.is_file():
+                return None, f"{base.name} isn't generated yet: run generate on {model.name} first, then ask again."
+            ms = find_methods(base.read_text("utf-8", errors="replace"), method, specs=True)
+            ms.sort(key=lambda m: not m.body)
+            if ms:
+                return ms[0], f"generated {base}:{ms[0].line}"
+            if model.is_file() and base.stat().st_mtime < model.stat().st_mtime:
+                return None, (f"not in {base.name}, which is older than {model.name}: "
+                              f"run generate on {model.name} again, then ask again.")
         return None, ""
 
     # -- files --
@@ -616,11 +660,18 @@ class Scaffold:
                 continue
             m, where = await self.signature(name, meth, comp, core, model_kind)
             if not m:
-                notes.append(f"{meth}: not found in Core or the generated base of {name}; check the name.")
+                notes.append(f"{meth}: {where or f'not found in Core or the generated base of {name}; check the name.'}")
                 continue
             sec = m.section if m.section in PLSQL_SECTIONS[2:6] else section_for(m.name)
-            stubs.setdefault(sec, []).append(override_stub(m))
-            notes.append(f"{meth}: signature copied from {where}.")
+            if m.body:
+                stubs.setdefault(sec, []).append(override_stub(m))
+                notes.append(f"{meth}: signature copied from {where}.")
+            else:
+                stubs.setdefault(sec, []).append(implementation_stub(m))
+                notes.append(f"{meth}: declared without a body in {where}, so {path.name} implements it "
+                             "(no @Override): fill in the stub.")
+        if not core and model_kind == "entity":
+            notes += self._required_bodies(name, comp, existing, overrides, path, stubs)
         body = []
         for sec in PLSQL_SECTIONS:
             body += [_plsql_marker(sec), ""]
@@ -629,8 +680,30 @@ class Scaffold:
             body.append("")
         text = "\n".join([*_history_header(f"Logical unit: {name}", comp), "", "layer Cust;", "", *body]).rstrip() + "\n"
         if existing and stubs:
-            notes.insert(0, "The file exists: paste only the @Override stubs into the matching sections.")
+            notes.insert(0, "The file exists: paste only the stubs into the matching sections.")
         return text, notes
+
+    def _required_bodies(self, name: str, comp: str, existing: str, overrides: list[str], path: Path,
+                         stubs: dict[str, list[str]]) -> list[str]:
+        """For a new Cust entity: stubs for the methods its generated base declares without a body
+        (state-machine actions and conditions, custom reference checks). Its -Cust.plsql must
+        implement them, or the package body doesn't compile."""
+        base = self._generated_base(comp, name)
+        if not base.is_file():
+            if overrides:  # each override's note already says to generate first
+                return []
+            return [f"{base.name} isn't generated yet: once {name}-Cust.entity generates, scaffold again to get "
+                    "stubs for the methods the generator declares without a body (state-machine actions, "
+                    "custom reference checks), which this file must implement."]
+        asked = {o.lower() for o in overrides}
+        todo = [m for m in unimplemented(base.read_text("utf-8", errors="replace"))
+                if m.name.lower() not in asked and not (existing and find_methods(existing, m.name))]
+        for m in todo:
+            stubs.setdefault(section_for(m.name), []).append(implementation_stub(m))
+        if not todo:
+            return []
+        return [f"{base.name} declares {', '.join(m.name for m in todo)} without a body, so {path.name} must "
+                "implement them (no @Override): stubs added, fill them in."]
 
     def _marble(self, kind: str, name: str, comp: str, core: Path | None, sections: list[str], projection: str | None) -> str:
         desc = "Put some useful description here ..."

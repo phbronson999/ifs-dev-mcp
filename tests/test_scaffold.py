@@ -4,13 +4,14 @@ Unit tests for the XML snippets run everywhere; the generation tests need the co
 JAR, Java and Core, and use a temporary workspace (the real one is never touched).
 """
 import dataclasses
+import re
 
 import pytest
 
 from ifs_dev_mcp import cdb, config
 from ifs_dev_mcp.codegen import Codegen
-from ifs_dev_mcp.scaffold import (Scaffold, ScaffoldError, _parents_first, _references, attribute_xml, find_methods,
-                                  parse_flags, reference_xml)
+from ifs_dev_mcp.scaffold import (Scaffold, ScaffoldError, _parents_first, _references, attribute_xml, entity_xml,
+                                  find_methods, parse_flags, parse_type, reference_xml)
 
 S = config.load()
 LIVE = not [p for p in S.problems() if not p.startswith(("ifsdep", "index", "docs"))]
@@ -46,6 +47,101 @@ def test_reference_keys_list_only_when_names_differ():
     x = reference_xml("CSalesmanRef", "PersonInfo", ["SalesmanCode"], ["PersonId"], use=[("Name", "CSalesmanName")])
     assert "<KEYS_LIST>&quot;SalesmanCode-&gt;PersonId&quot;</KEYS_LIST>" in x
     assert "<COLUMN_ALIAS>CSalesmanName</COLUMN_ALIAS>" in x
+
+
+def _tags(x: str) -> list[str]:
+    return [ln.strip().split(">")[0] + ">" for ln in x.splitlines()]
+
+
+def test_keys_are_never_public():
+    assert "<IS_PUBLIC>0</IS_PUBLIC>" in attribute_xml("ThingNo", "NUMBER", "KMI-L")
+    assert "<IS_PUBLIC>0</IS_PUBLIC>" in attribute_xml("ParentNo", "NUMBER", "PMI--")
+    assert "<IS_PUBLIC>1</IS_PUBLIC>" in attribute_xml("Note", "TEXT", "A-IU-", length=10)
+    assert "<IS_PUBLIC>0</IS_PUBLIC>" in attribute_xml("Note", "TEXT", "A-IU-", length=10, public=False)
+    with pytest.raises(ScaffoldError, match="PLS-00410"):
+        attribute_xml("ThingNo", "NUMBER", "KMI-L", public=True)
+
+
+def test_list_attribute_gets_a_wide_column_and_core_element_order():
+    x = attribute_xml("Colors", "LOOKUP", "A-IU-", enumeration="CExampleColor", format="/list")
+    assert "<DB_TABLE_COLUMN_DECLARE_TYPE>VARCHAR2(4000)</DB_TABLE_COLUMN_DECLARE_TYPE>" in x
+    tags = _tags(x)
+    assert tags.index("<ENUMERATION_NAME>") < tags.index("<FORMAT>")  # as in every Core /LIST attribute
+    x = attribute_xml("Colors", "ENUMERATION", enumeration="CExampleColor", format="LIST",
+                      properties={"DB_TABLE_COLUMN_DECLARE_TYPE": "VARCHAR2(200)"})
+    assert "VARCHAR2(200)" in x and "VARCHAR2(4000)" not in x
+    with pytest.raises(ScaffoldError, match="LIST"):
+        attribute_xml("Note", "TEXT", length=10, format="LIST")
+    with pytest.raises(ScaffoldError, match="UPPER_SNAKE"):
+        attribute_xml("Note", "TEXT", length=10, properties={"labelText": "x"})
+
+
+def test_parse_type_reads_the_text_syntax():
+    assert parse_type("TEXT(5)/UPPERCASE") == {"datatype": "TEXT", "length": 5, "format": "UPPERCASE"}
+    assert parse_type("lookup(CExampleColor)/LIST") == {"datatype": "LOOKUP", "enumeration": "CExampleColor", "format": "LIST"}
+    assert parse_type("NUMBER(10)") == {"datatype": "NUMBER", "precision": 10}
+    assert parse_type("DATE") == {"datatype": "DATE"}
+    for bad in ("TEXT(x)", "DATE(3)", "TEXT(5", "TEXT 5"):
+        with pytest.raises(ScaffoldError):
+            parse_type(bad)
+
+
+THING = [
+    {"name": "ThingNo", "datatype": "NUMBER", "flags": "KMI-L"},
+    {"name": "Description", "datatype": "TEXT(100)", "flags": "AMIUL"},
+    {"name": "Contract", "datatype": "TEXT(5)/UPPERCASE", "flags": "AMI-L"},
+    {"name": "ContractDesc", "datatype": "TEXT(100)", "flags": "A----", "derived": True},
+]
+SITE_REF = {"name": "ContractRef", "to_entity": "Site", "keys": ["Contract"], "use_columns": ["Description"],
+            "use_aliases": ["ContractDesc"]}
+
+
+def test_entity_xml_element_order():
+    text, notes = entity_xml("CExampleThing", "example", THING, [SITE_REF], validity="ActiveBlocked",
+                             properties={"LABEL_TEXT": "Thing"},
+                             states=[{"name": "{start}", "transitions": [{"to_state": "Planned"}]},
+                                     {"name": "Planned", "entry_actions": ["NotifyPlanner"],
+                                      "transitions": [{"event": "Release", "condition": "IsComplete", "to_state": "Released"}]},
+                                     {"name": "Released", "type": "final"}])
+    top = [ln.strip() for ln in text.splitlines() if ln.startswith("   <") and not ln.startswith("    ")]
+    assert top == ["<CODE_GENERATION_PROPERTIES>", "</CODE_GENERATION_PROPERTIES>", "<DIAGRAMS>", "</DIAGRAMS>",
+                   "<NAME>CExampleThing</NAME>", "<COMPONENT>EXAMPLE</COMPONENT>", "<LAYER>Cust</LAYER>",
+                   "<VALIDITY>ActiveBlocked</VALIDITY>", "<ATTRIBUTES>", "</ATTRIBUTES>", "<ASSOCIATIONS>",
+                   "</ASSOCIATIONS>", "<STATES>", "</STATES>"]
+    assert text.startswith('<?xml version="1.0" encoding="UTF-8"?>\n<ENTITY ') and text.endswith("</ENTITY>")
+    assert "<NAME>{start}</NAME>\n         <STATE_TYPE>INITIAL_STATE</STATE_TYPE>" in text
+    assert "<STATE_TYPE>FINAL_STATE</STATE_TYPE>" in text
+    t = _tags(text[text.index("<EVENT>Release"):])
+    assert t[:3] == ["<EVENT>", "<CONDITION>", "<TO_STATE>"]
+    assert "<FORMAT>UPPERCASE</FORMAT>" in text and "<LENGTH>5</LENGTH>" in text
+    assert text.count("<IS_PUBLIC>0</IS_PUBLIC>") == 1  # only the key
+    assert not any("derived" in n for n in notes), notes  # ContractDesc comes from ContractRef
+    lookup, _ = entity_xml("CExampleColor", "EXAMPLE", [{"name": "ColorCode", "datatype": "TEXT(10)", "flags": "KMI-L"}],
+                           kind="lookup")
+    assert "<DB_IMPLEMENTATION>lookup</DB_IMPLEMENTATION>" in lookup
+
+
+def test_entity_xml_refuses_what_wont_generate():
+    key = [THING[0]]
+    for kwargs, msg in [
+        ({"attributes": THING[1:]}, "key attribute"),
+        ({"attributes": key + [{"name": "X", "datatype": "TEXT(5)", "flag": "A-IU-"}]}, "unknown flag"),
+        ({"attributes": key + [{"name": "thingno", "datatype": "NUMBER"}]}, "more than once"),
+        ({"attributes": key + [{"name": "X", "datatype": "TEXT"}]}, "attribute X: TEXT needs a length"),
+        ({"attributes": key + [{"name": "X", "datatype": "TEXT(5)", "length": 6}]}, "doesn't match"),
+        ({"attributes": key, "associations": [SITE_REF]}, "Contract isn't one of the attributes"),
+        ({"attributes": key, "states": [{"name": "Planned"}]}, "exactly one initial state"),
+        ({"attributes": key, "states": [{"name": "{start}", "transitions": [{"to_state": "Nowhere"}]}]}, "Nowhere"),
+        ({"attributes": key, "validity": "Sometimes"}, "validity"),
+        ({"attributes": key, "kind": "view"}, "kind"),
+    ]:
+        with pytest.raises(ScaffoldError, match=msg):
+            entity_xml("CExampleThing", "EXAMPLE", **kwargs)
+    with pytest.raises(ScaffoldError, match="PascalCase"):
+        entity_xml("c_example", "EXAMPLE", key)
+    _, notes = entity_xml("CExampleThing", "EXAMPLE", key + [{"name": "Orphan", "datatype": "TEXT(5)", "flags": "A----",
+                                                              "derived": True}])
+    assert any("Orphan is derived" in n for n in notes), notes
 
 
 def test_find_methods_reads_signature_and_params():
@@ -269,6 +365,50 @@ async def test_views_storage_projection_client_headers(env):
         assert r["extends"]
         sc.write(r["path"], r["text"])
         assert "no syntax errors" in await g.validate([str(r["path"])])
+
+
+@live
+async def test_scaffold_entity_generates_lookup_list_reference_and_states(env, tmp_path):
+    sc, g = env
+    r = sc.new_entity("CExampleColor", "APPSRV", kind="lookup", validity="ActiveHiddenBlocked", attributes=[
+        {"name": "ColorCode", "datatype": "TEXT(10)/UPPERCASE", "flags": "KMI-L"},
+        {"name": "Description", "datatype": "TEXT(100)", "flags": "AMIUL"},
+    ])
+    sc.write(r["path"], r["text"])
+    await _generate_clean(g, r["path"])
+
+    states = [{"name": "{start}", "transitions": [{"to_state": "Planned"}]},
+              {"name": "Planned", "entry_actions": ["NotifyPlanner"],
+               "transitions": [{"event": "Release", "condition": "IsComplete", "to_state": "Released"},
+                               {"event": "Cancel", "to_state": "Cancelled"}]},
+              {"name": "Released", "transitions": [{"event": "Cancel", "to_state": "Cancelled"}]},
+              {"name": "Cancelled", "type": "FINAL"}]
+    attrs = THING + [{"name": "Colors", "datatype": "LOOKUP(CExampleColor)/LIST"}]
+    r = sc.new_entity("CExampleThing", "APPSRV", attrs, [SITE_REF], states)
+    assert r["path"] == tmp_path / "workspace" / "appsrv" / "model" / "appsrv" / "CExampleThing-Cust.entity"
+    sc.write(r["path"], r["text"])
+    assert b"\r\n" in r["path"].read_bytes() and b"\n" not in r["path"].read_bytes().replace(b"\r\n", b"")
+    await _generate_clean(g, r["path"])
+
+    gen = sc.s.gen_root / "db" / "appsrv" / "database" / "appsrv"
+    storage = (gen / "CExampleThing-Base.storage").read_text("utf-8")
+    assert re.search(r"colors\s+VARCHAR2\(4000\)", storage), storage
+    api = (gen / "CExampleThing.api").read_text("utf-8")
+    rec = api[api.index("TYPE Public_Rec IS RECORD"):]
+    rec = rec[:rec.index(");")]
+    assert rec.lower().count("thing_no ") == 1, rec  # the key isn't added twice
+    base = (gen / "CExampleThing-Base.plsql").read_text("utf-8")
+    assert "Finite_State_Machine___" in base and "Site_API.Exist" in base
+
+    # It never replaces a file, and it won't redo a Core entity.
+    again = sc.new_entity("CExampleThing", "APPSRV", attrs)
+    assert again["exists"] and "already exists" in again["notes"][0]
+    with pytest.raises(ScaffoldError, match="already exists"):
+        sc.write(again["path"], again["text"])
+    with pytest.raises(ScaffoldError, match="Core entity"):
+        sc.new_entity("CustomerOrder", "ORDER", attrs)
+    c = await sc.cdb("CExampleThing")
+    assert "'COLORS', 'VARCHAR2(4000)'" in c["text"], c["text"]
 
 
 @live

@@ -26,6 +26,7 @@ from urllib.parse import quote, unquote, urlparse
 
 from .config import DATA_DIR, Settings
 from .coreview import core_view
+from .modelcheck import entity_problems
 
 GENERATE_REQUEST = "generateCodeWithSecondaryLocation"
 # What generation was tested with. The request above is private to the IFS Cloud Development
@@ -505,9 +506,13 @@ class Codegen:
                 elif not diags:
                     lines.append(f"{real}: no syntax errors")
                 lines += list(dict.fromkeys(self._diag_line(real, d) for d in diags or []))
+                if real.suffix.lower() == ".entity":
+                    text = real.read_text("utf-8", errors="replace")
+                    lines += [f"{real}:{ln}:{col}: error: {msg}" for ln, col, msg in entity_problems(text)]
             lines.append(
-                "(Diagnostics cover syntax only. Run generate to catch semantic problems such as "
-                "unknown references.)"
+                "(Diagnostics cover syntax, plus key attributes marked public in .entity files, which "
+                "generate cleanly but fail to compile on deploy. Run generate to catch semantic problems "
+                "such as unknown references.)"
             )
             return "\n".join(lines)
 

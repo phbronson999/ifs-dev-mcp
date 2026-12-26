@@ -49,7 +49,8 @@ How to work:
    `scaffold_cust_file`, a whole new entity from `scaffold_entity`, and model XML from
    `scaffold_attribute` / `scaffold_reference`.
 3. Run `validate` on it: IFS's own parser, syntax errors with line numbers. (`generate`
-   also does this for .plsql/.plsvc/.views/.storage and stops if it finds errors.)
+   also does this for .plsql/.plsvc/.views/.storage and stops if it finds errors.) For an
+   .entity it also reports key attributes marked public, which fail only on deploy.
 4. Run `generate` (or `generate_diff`) on it: the files Developer Studio would produce
    (.api/.apy/.views/.storage, projection and client metadata). Semantic errors such as an
    unknown reference appear here as ERROR lines. Read the generated code with
@@ -96,9 +97,11 @@ async def validate(paths: list[str]) -> str:
     """Check IFS model files with IFS's own parser (the code generator in Developer Studio).
 
     Works for every IFS file type in the Cust workspace. Returns `path:line:col: severity:
-    message` lines. Only syntax is checked here; run `generate` to catch semantic errors
-    such as references to entities that don't exist. Paths may be absolute or relative to
-    the Cust workspace.
+    message` lines. Only syntax is checked here, plus one model rule the generator lets through:
+    in an .entity, a key attribute (IS_PRIMARY_KEY or IS_PARENT_KEY 1) marked IS_PUBLIC 1 is
+    an error, because the .api then fails to compile on deploy (PLS-00410). Run `generate` to
+    catch semantic errors such as references to entities that don't exist. Paths may be
+    absolute or relative to the Cust workspace.
     """
     return await codegen.validate([_abs(p) for p in paths])
 

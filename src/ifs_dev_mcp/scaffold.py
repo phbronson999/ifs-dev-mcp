@@ -1355,9 +1355,9 @@ class Scaffold:
         return self._preference_option("value_lists") == "lookups"
 
     def _preference_option(self, name: str) -> str | None:
-        """The named option the user chose for a known preference, if any (lower case)."""
-        v = (self.s.preferences or {}).get(name)
-        return v.strip().lower() if isinstance(v, str) else None
+        """The named option the user chose for a known preference, if any (as `preferences.parse` normalizes it)."""
+        prefs, _ = preferences.parse(self.s.preferences)
+        return next((p.option for p in prefs if p.name == name), None)
 
     def _preference_notes(self, kind: str) -> list[str]:
         """The user's design preferences that go with this file type's skill."""

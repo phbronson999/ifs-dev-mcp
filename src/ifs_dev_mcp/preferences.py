@@ -97,8 +97,9 @@ def parse(raw: dict) -> tuple[list[Preference], list[str]]:
         else:
             problems.append(f"preferences.{name} must be a short rule (text) or a table with rule and skills")
             continue
-        option = rule.strip() if rule.strip() in options else None
-        rule = options.get(rule.strip(), rule.strip())
+        key = rule.strip().lower()  # option names match without regard to case
+        option = key if key in options else None
+        rule = options.get(key, rule.strip())
         prefs.append(Preference(name, rule, tuple(str(s) for s in skills), option))
     return prefs, problems
 

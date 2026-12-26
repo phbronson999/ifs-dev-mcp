@@ -93,6 +93,15 @@ def _snake(name: str) -> str:
     return re.sub(r"(?<!^)(?=[A-Z])", "_", name).lower()
 
 
+def _seed_note(name: str, pairs: list[tuple[str, str]]) -> str:
+    """The note on seeding a new lookup's values in a .ins, with an example INSERT of (column, value)."""
+    cols, vals = ", ".join(c for c, _ in pairs), ", ".join(v for _, v in pairs)
+    return (f"Seed values go in a .ins next to the .cdb (marble-views-storage skill, \".ins\"), as plain INSERTs, not "
+            f"through {name}'s API: the .ins runs before the packages exist. For example: INSERT INTO "
+            f"{_snake(name).upper()}_TAB ({cols}) SELECT {vals} FROM DUAL; "
+            "A build runs the .ins; a Developer Studio deploy doesn't, so deploy it by hand there.")
+
+
 def _divider(title: str, width: int = 77) -> str:
     """Developer Studio's centered section divider, e.g. '---- MAIN PAGES ----' (77 wide)."""
     inner = f" {title} "
@@ -567,8 +576,14 @@ def entity_xml(
         notes.append("A parent key (flags P...) comes from a parent association: add one with parent=true.")
 
     cgp = dict(properties or {})
-    if kind == "lookup":
-        cgp.setdefault("DB_IMPLEMENTATION", "lookup")
+    if kind == "lookup":  # the same lookup properties and validity as scaffold_cust_file kind=lookup
+        cgp.setdefault("DB_IMPLEMENTATION", LOOKUP_PROPERTIES["DB_IMPLEMENTATION"])
+        cgp.setdefault("DB_OBJVERSION_STYLE", LOOKUP_PROPERTIES["DB_OBJVERSION_STYLE"])
+        if any(a["name"] == "SeqNo" for a in attrs):
+            cgp.setdefault("DB_SORT_COLUMN", LOOKUP_PROPERTIES["DB_SORT_COLUMN"])
+        else:
+            notes.append("A lookup usually has SeqNo (NUMBER) for its sort order, with DB_SORT_COLUMN SEQ_NO.")
+        validity = validity or "ActiveHiddenBlocked"
     body = _cgp(cgp, "   ") or ["   " + ln for ln in EMPTY_CGP]
     body += [*DIAGRAMS, f"   <NAME>{name}</NAME>", f"   <COMPONENT>{component.upper()}</COMPONENT>", "   <LAYER>Cust</LAYER>"]
     if validity:
@@ -1393,6 +1408,11 @@ class Scaffold:
         if exists:
             notes.insert(0, f"{path} already exists: edit it instead (it is never overwritten).")
         notes += ["Next: generate it, then scaffold_cdb for the table script (Cust components don't deploy the .cre)."]
+        if (kind or "").lower() == "lookup":
+            cols = [_snake(a["name"]).upper() for a in _specs(attributes, [])[0] if not a.get("derived")]
+            active = not validity or validity.startswith("Active")
+            notes.append(_seed_note(name, [(c, "...") for c in cols] + [("ROWVERSION", "1")]
+                                    + ([("ROWSTATE", "'Active'")] if active else [])))
         notes += self._preference_notes("entity")
         return {"path": path, "text": text, "exists": exists, "notes": notes}
 
@@ -1454,15 +1474,12 @@ class Scaffold:
             {"name": "ClientValue", "datatype": "TEXT(35)", "flags": "A-IU-"},
             {"name": "SeqNo", "datatype": "NUMBER", "flags": "A-IU-"},
         ], kind="lookup", properties=LOOKUP_PROPERTIES, validity="ActiveHiddenBlocked")
-        table, col = f"{_snake(name).upper()}_TAB", _snake(key).upper()
         return text, [
             f"A lookup entity: {key} is the key (the stored value), ClientValue the text users see, SeqNo the sort "
             f"order. Rename the key or change the lengths as needed. Attributes typed by it are LOOKUP({name}).",
             "Next: generate it, then scaffold_cdb for the table script (Cust components don't deploy the .cre).",
-            f"Seed values go in a .ins next to the .cdb (marble-views-storage skill, \".ins\"), as plain INSERTs, not "
-            f"through {name}'s API: the .ins runs before the packages exist. For example: INSERT INTO {table} "
-            f"({col}, CLIENT_VALUE, ROWVERSION, SEQ_NO, ROWSTATE) SELECT 'FIRST', 'First', 1, 10, 'Active' FROM DUAL; "
-            "A build runs the .ins; a Developer Studio deploy doesn't, so deploy it by hand there.",
+            _seed_note(name, [(_snake(key).upper(), "'FIRST'"), ("CLIENT_VALUE", "'First'"), ("ROWVERSION", "1"),
+                              ("SEQ_NO", "10"), ("ROWSTATE", "'Active'")]),
         ]
 
     def _enumeration(self, name: str, comp: str) -> str:

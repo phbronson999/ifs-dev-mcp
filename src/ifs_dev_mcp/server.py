@@ -46,7 +46,8 @@ How to work:
    read_doc for syntax and patterns, and `find_examples` to see a construct used in real
    Cust and Core files (copy the pattern, not proprietary code).
 2. Write or edit the Cust file in the workspace ({settings.cust}). Start new files from
-   `scaffold_cust_file`, a whole new entity from `scaffold_entity`, and model XML from
+   `scaffold_cust_file`, a whole new entity from `scaffold_entity`, attributes and
+   references added to an entity from `scaffold_entity_additions`, and model XML from
    `scaffold_attribute` / `scaffold_reference`.
 3. Run `validate` on it: IFS's own parser, syntax errors with line numbers. (`generate`
    also does this for .plsql/.plsvc/.views/.storage and stops if it finds errors.) For an
@@ -534,8 +535,8 @@ async def scaffold_entity(
     write: bool = False,
 ) -> str:
     """A whole new Cust entity in one call: the complete -Cust.entity XML in the generator's
-    element order, with the same rules as scaffold_attribute / scaffold_reference. For a Core
-    entity, use scaffold_cust_file kind=entity and add only what you add instead.
+    element order, with the same rules as scaffold_attribute / scaffold_reference. To add to a
+    Core entity or an existing -Cust.entity, use scaffold_entity_additions instead.
 
     `name`: the new entity (CExampleThing); `component`: its component (EXAMPLE). `kind`:
     normal, or lookup (adds DB_IMPLEMENTATION lookup; attributes typed by it are
@@ -577,6 +578,53 @@ async def scaffold_entity(
             head = f"File: {r['path']}" + (" (exists, not overwritten)" if r["exists"] else " (not written; write it there)")
     except ScaffoldError as e:
         return f"scaffold_entity: {e}"
+    notes = "\n".join(f"- {n}" for n in r["notes"])
+    return f"{head}\n{notes}\n\n{r['text']}"
+
+
+@mcp.tool()
+async def scaffold_entity_additions(
+    name: str,
+    attributes: list[dict] | None = None,
+    associations: list[dict] | None = None,
+    history: str | None = None,
+    component: str | None = None,
+    write: bool = False,
+) -> str:
+    """Add several attributes and references to an entity's -Cust.entity in one call: the whole
+    file back with them in the generator's element order (into its ATTRIBUTES and ASSOCIATIONS,
+    or new blocks in the right place) and a history line on top of its history comment (a new
+    COMMENTS block if it has none). The file's line endings are kept.
+
+    `name`: the entity (CustomerOrder, CExampleThing), without -Cust. For a Core entity with
+    no -Cust.entity yet, the file starts as the minimal Cust file. A new Cust entity must
+    exist already (scaffold_entity makes one). `component` only for a Cust entity, when its
+    file isn't found by name.
+
+    `attributes` and `associations` take the same objects as scaffold_entity's (datatype as
+    in the text syntax, flags default A-IU-). List only what you add: names already in the
+    file or in Core are refused. Reference keys may be the entity's Core or Cust attributes,
+    or 'Attr in OtherRef' for a value another reference brings in. `history` is the history
+    text (default "Added <names>."), signed with the `sign` setting (the placeholder SIGN
+    when it isn't set).
+
+    With write=True the file is written (created for a Core entity, or replaced with the
+    added text). Then `generate` it and run scaffold_cdb for the new stored columns. The
+    notes include the user's design preferences for entities, if any.
+    """
+    try:
+        r = await asyncio.to_thread(scaffold.add_to_entity, name, attributes, associations, history, component)
+        if write:
+            if r["exists"]:
+                await asyncio.to_thread(scaffold.extend, r["path"], r["text"])
+            else:
+                await asyncio.to_thread(scaffold.write, r["path"], r["text"])
+            head = f"Wrote {r['path']}"
+        else:
+            head = f"File: {r['path']} (not written; replace it with this)" if r["exists"] else \
+                f"File: {r['path']} (not written; write it there)"
+    except ScaffoldError as e:
+        return f"scaffold_entity_additions: {e}"
     notes = "\n".join(f"- {n}" for n in r["notes"])
     return f"{head}\n{notes}\n\n{r['text']}"
 

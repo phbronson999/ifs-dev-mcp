@@ -227,4 +227,6 @@ node packaging\smoke.mjs dist\ifs-dev-mcp.exe
 .venv\Scripts\pytest
 ```
 
+To test a git worktree, set `PYTHONPATH=<worktree>\src` first. The `.venv` install points at the main checkout, and `tests/conftest.py` stops the run with a message if the imported `ifs_dev_mcp` isn't the one in the repo being tested.
+
 Tests that need Java, the JAR, the index or a workspace are skipped when those aren't configured. The live tests use scratch workspaces and never touch your project. A full run, including generating real Core units and an end-to-end attribute change from entity to client, takes about two and a half minutes.

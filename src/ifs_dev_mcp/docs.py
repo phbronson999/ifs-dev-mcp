@@ -7,6 +7,7 @@ import re
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from . import preferences
 from .config import Settings
 
 WORD = re.compile(r"[A-Za-z_][A-Za-z0-9_]*|\d+")
@@ -217,7 +218,13 @@ class Docs:
         target = (d / (file or "SKILL.md")).resolve()
         if not target.is_relative_to(d.resolve()) or not target.is_file():
             return f"No file {file!r} in skill {name}."
-        return target.read_text(encoding="utf-8", errors="replace")
+        text = target.read_text(encoding="utf-8", errors="replace")
+        if target.name == "SKILL.md" and target.parent == d.resolve():
+            prefs, _ = preferences.parse(self.s.preferences)
+            extra = preferences.skill_section(preferences.for_skill(prefs, name))
+            if extra:
+                text = text.rstrip("\n") + "\n" + extra
+        return text
 
 
 def _section(text: str, heading: str) -> str | None:

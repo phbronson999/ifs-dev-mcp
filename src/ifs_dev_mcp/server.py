@@ -16,7 +16,7 @@ from pathlib import Path
 
 from mcp.server.mcpserver import MCPServer
 
-from . import __version__, config, prompts
+from . import __version__, config, preferences, prompts
 from .codegen import Codegen, version_report
 from .depmap import Depmap, DepmapError
 from .docs import Docs
@@ -62,6 +62,10 @@ override-projection-entity, new-client-page) give the steps in order.
 
 Generation mode: {settings.gen_mode}. {"Output goes to a shadow copy of the workspace, not Developer Studio's build/gen. Use compare_with_devstudio to check it against Developer Studio's output." if settings.gen_mode == "shadow" else "Output goes to the project's real build/gen, like Developer Studio."}
 """
+
+PREFERENCES, PREFERENCE_PROBLEMS = preferences.parse(settings.preferences)
+if PREFERENCES:
+    INSTRUCTIONS += "\n" + preferences.instructions_section(PREFERENCES)
 
 
 @asynccontextmanager
@@ -297,8 +301,11 @@ async def status() -> str:
         f"java: {settings.java}",
         f"JAR: {settings.jar}",
         f"docs: {settings.docs}",
+        settings.sign_status(),
     ]
-    problems = settings.problems()
+    if PREFERENCES:
+        lines.append(f"preferences: {', '.join(p.name for p in PREFERENCES)}")
+    problems = settings.problems() + PREFERENCE_PROBLEMS
     if problems:
         lines += ["Problems:"] + [f"  {p}" for p in problems]
     lines += version_report(settings.jar)
@@ -345,8 +352,10 @@ async def scaffold_cust_file(
     IFS's generated base, which may take a few seconds to produce the first time) with
     @Override and super(...), placed in the right section. `projection` names the projection
     of a new client. With write=True the file is written to the Cust workspace (CRLF, no
-    BOM) if it doesn't exist yet; otherwise the content is returned for you to write.
-    Always validate and generate the result.
+    BOM) if it doesn't exist yet; otherwise the content is returned for you to write. History
+    lines are signed with the `sign` setting (the placeholder SIGN when it isn't set).
+    Always validate and generate the result. The notes include the user's design
+    preferences for that file type (for example fragments over more projections and clients).
     """
     try:
         r = await scaffold.file(kind, name, component, overrides, projection)
@@ -382,7 +391,8 @@ async def scaffold_cdb(entity: str, description: str | None = None, component: s
     Anything an existing .cdb in the workspace already creates is left out. `description` names
     the file (<MMDDYY>_<Description>_<Component>.cdb, default the entity name); give `component`
     only for a new Cust entity that isn't in the workspace yet. With write=True the file is
-    written if it doesn't exist. See the marble-views-storage skill.
+    written if it doesn't exist. The history line is signed with the `sign` setting (the
+    placeholder SIGN when it isn't set). See the marble-views-storage skill.
     """
     try:
         r = await scaffold.cdb(entity, description, component)
@@ -636,7 +646,11 @@ def list_skills() -> str:
 
 @mcp.tool()
 def read_skill(name: str, file: str | None = None) -> str:
-    """Read a skill's SKILL.md, or one of its other files. Read the matching skill before writing that file type."""
+    """Read a skill's SKILL.md, or one of its other files. Read the matching skill before writing that file type.
+
+    SKILL.md ends with the user's design preferences for that skill, if any: they choose
+    between the valid options the skill describes.
+    """
     return docs.read_skill(name, file)
 
 

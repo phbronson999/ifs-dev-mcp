@@ -22,7 +22,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from xml.sax.saxutils import escape
 
-from . import cdb
+from . import cdb, preferences
 from .codegen import (GENERATE_REQUEST, CodegenError, LspClient, _unknown_method, check_result, from_uri,
                       request_changed, to_uri)
 from .config import DATA_DIR, Settings
@@ -69,6 +69,10 @@ DIAGRAMS = ["   <DIAGRAMS>", "      <DIAGRAM>", "         <NAME>State Machine</N
             "         <DIAGRAM_TYPE>STATE_MACHINE</DIAGRAM_TYPE>", "      </DIAGRAM>", "   </DIAGRAMS>"]
 
 
+SIGN_NOTE = ("Replace SIGN in the history line with your signature (set `sign` in the config, or "
+             "IFS_DEV_MCP_SIGN, to have it filled in).")
+
+
 class ScaffoldError(Exception):
     pass
 
@@ -95,7 +99,7 @@ def _plsql_marker(title: str) -> str:
     return head + "-" * max(1, 77 - len(head))
 
 
-def _history_header(unit_line: str, component: str) -> list[str]:
+def _history_header(unit_line: str, component: str, sign: str = "") -> list[str]:
     today = dt.date.today().strftime("%y%m%d")
     return [
         "-" * 77,
@@ -107,7 +111,7 @@ def _history_header(unit_line: str, component: str) -> list[str]:
         "--",
         "--  Date    Sign    History",
         "--  ------  ------  ---------------------------------------------------------",
-        f"--  {today}  SIGN    <describe the change>",
+        f"--  {today}  {cdb.sign_column(sign)}<describe the change>",
         "-" * 77,
     ]
 
@@ -717,7 +721,7 @@ class Scaffold:
             text, more = await self._plsql(name, comp, core, model_kind, overrides or [], path)
             notes += more
         elif kind == "plsvc":
-            text = "\n".join([*_history_header(f"Logical unit: {name}", comp), "", "layer Cust;", "", ""])
+            text = "\n".join([*_history_header(f"Logical unit: {name}", comp, self.s.sign), "", "layer Cust;", "", ""])
             notes.append("Implement projection actions/functions as <Name_In_Words>___ (see the marble-plsql skill).")
         elif kind in ("views", "storage"):
             secs = (["COMMON COLUMN DEFINITIONS", "PUBLIC VIEW DEFINITIONS", "PRIVATE VIEW DEFINITIONS"]
@@ -725,11 +729,13 @@ class Scaffold:
             body = []
             for s in secs:
                 body += [_plsql_marker(s), ""]
-            text = "\n".join([*_history_header(f"Logical unit: {name}", comp), "", "layer Cust;", "", *body])
+            text = "\n".join([*_history_header(f"Logical unit: {name}", comp, self.s.sign), "", "layer Cust;", "", *body])
         elif kind == "projection":
             text = self._marble("projection", name, comp, core, PROJECTION_SECTIONS, None)
         else:  # client
             text = self._marble("client", name, comp, core, CLIENT_SECTIONS, projection)
+        if kind in SOURCE_KINDS and not self.s.sign.strip():
+            notes.append(SIGN_NOTE)
         exists = path.is_file()
         if exists:
             notes.insert(0, f"{path} already exists: edit it instead of writing this file.")
@@ -753,6 +759,7 @@ class Scaffold:
                     notes.insert(0, f"The generator also needs {cpath.name} in the workspace: write it too (shown below).")
                 else:
                     notes.insert(0, f"Create {cpath.name} first (scaffold_cust_file kind={mk}): the generator needs it.")
+        notes += self._preference_notes(kind)
         return {"path": path, "text": text, "exists": exists, "notes": notes, "extends": core, "companion": companion}
 
     async def cdb(self, name: str, description: str | None = None, component: str | None = None) -> dict:
@@ -802,11 +809,18 @@ class Scaffold:
         what = (f"added {', '.join(b.name for b in new)}" if not core else
                 "added " + ", ".join([c_.lower() for b in new if b.is_table for c_ in b.columns]
                                      + [b.name for b in new if not b.is_table]) + f" to {name}")
-        text = cdb.render(new, path.name, comp, what)
+        text = cdb.render(new, path.name, comp, what, sign=self.s.sign)
         if path.exists():
             notes.insert(0, f"{path} already exists: add these blocks to it, or pass another description.")
-        notes.append("Replace SIGN in the history line with your signature.")
+        if not self.s.sign.strip():
+            notes.append(SIGN_NOTE)
+        notes += self._preference_notes("cdb")
         return {"path": path, "text": text, "notes": notes, "cre": cre}
+
+    def _preference_notes(self, kind: str) -> list[str]:
+        """The user's design preferences that go with this file type's skill."""
+        prefs, _ = preferences.parse(self.s.preferences)
+        return preferences.notes(preferences.for_kind(prefs, kind))
 
     def missing_model(self, source: Path) -> dict | None:
         """For a -Cust source file whose -Cust model file isn't in the workspace: the file to
@@ -894,7 +908,7 @@ class Scaffold:
             for stub in stubs.get(sec, []):
                 body += [stub, "", ""]
             body.append("")
-        text = "\n".join([*_history_header(f"Logical unit: {name}", comp), "", "layer Cust;", "", *body]).rstrip() + "\n"
+        text = "\n".join([*_history_header(f"Logical unit: {name}", comp, self.s.sign), "", "layer Cust;", "", *body]).rstrip() + "\n"
         if existing and stubs:
             notes.insert(0, "The file exists: paste only the @Override stubs into the matching sections.")
         return text, notes

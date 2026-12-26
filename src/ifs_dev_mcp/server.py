@@ -489,24 +489,34 @@ def scaffold_reference(
     target_keys: list[str] | None = None,
     use_columns: list[str] | None = None,
     use_aliases: list[str] | None = None,
+    use_labels: list[str] | None = None,
     delete_behaviour: str | None = None,
+    delete_custom: list[str] | None = None,
     parent: bool = False,
+    view_reference: bool = False,
     properties: dict[str, str] | None = None,
 ) -> str:
     """One <ASSOCIATION> element (a reference) for an .entity file. Paste it inside
     <ASSOCIATIONS>.
 
     `name` ends in Ref. `keys` are this entity's attributes, in the target entity's key order;
-    give `target_keys` only when the target's key names differ (writes DB_REFERENCE_KEYS).
-    `use_columns` brings in target attributes (USE_DEFINITION); `use_aliases` renames them,
-    one per column (empty string for no alias). Each brought-in value needs a derived
-    attribute with that name. `delete_behaviour`: NOCHECK, CASCADE, CUSTOM, CUSTOMLIST, or omit
-    for restricted. `properties`, e.g. {"DYNAMIC_COMPONENT_REFERENCE": "EXAMPLE"} when the
-    target is in an optional component.
+    write a key as 'Attr in OtherRef' (REFERENCE_ALIAS) when another reference of this entity
+    brings the value in (that reference's use_columns entry must have no alias). Give
+    `target_keys` only when the target's key names differ (writes DB_REFERENCE_KEYS).
+    `use_columns` brings in target attributes (USE_DEFINITION); `use_aliases` renames them and
+    `use_labels` labels them (NAME_OF_LABEL), one entry per column (empty string for none).
+    Each brought-in value needs a derived attribute with that name, unless it keys another
+    reference. `delete_behaviour`: NOCHECK, CASCADE, CUSTOM, CUSTOMLIST, or omit for
+    restricted. CUSTOM and CUSTOMLIST need `delete_custom` [check method, delete method]
+    (DELETE_BEHAVIOUR_CUSTOM; either may be empty, not both), methods of this entity's .plsql
+    that take key_list_. `view_reference` for a `viewreference` (IS_VIEW_REFERENCE 1).
+    `properties`, e.g. {"DYNAMIC_COMPONENT_REFERENCE": "EXAMPLE"} when the target is in an
+    optional component.
     """
     try:
-        use = use_pairs(use_columns, use_aliases)
-        return reference_xml(name, to_entity, keys, target_keys, use, delete_behaviour, parent, properties)
+        use = use_pairs(use_columns, use_aliases, use_labels)
+        return reference_xml(name, to_entity, keys, target_keys, use, delete_behaviour, parent, properties,
+                             view_reference=view_reference, delete_custom=delete_custom)
     except ScaffoldError as e:
         return f"scaffold_reference: {e}"
 
@@ -541,8 +551,9 @@ async def scaffold_entity(
     set one.
 
     `associations` (references): {name, to_entity, keys, target_keys, use_columns,
-    use_aliases, delete_behaviour, parent, properties}, as scaffold_reference takes them;
-    keys must be attributes of this entity.
+    use_aliases, use_labels, delete_behaviour, delete_custom, parent, view_reference,
+    properties}, as scaffold_reference takes them; keys must be attributes of this entity, or
+    'Attr in OtherRef' for a value another of these references brings in.
 
     `states` (optional state machine): [{name, type, entry_actions, exit_actions,
     transitions}]. The state named {start} is the initial state; type FINAL marks an end

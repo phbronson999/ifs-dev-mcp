@@ -349,8 +349,10 @@ async def scaffold_cust_file(
 ) -> str:
     """Start a Cust file correctly: the right path, header, layer, sections and XML shape.
 
-    `kind`: entity, enumeration, lookup, utility, plsql, plsvc, views, storage, projection or
-    client. lookup is a new lookup entity (a user-editable value list): a text key,
+    `kind`: entity, enumeration, lookup, utility, plsql, plsvc, views, storage, projection,
+    client or fragment. A fragment gets the FRAGMENTS, CLIENT FRAGMENTS and PROJECTION
+    FRAGMENTS sections; a plsvc belongs to the projection or fragment of that name (its
+    -Cust model file is offered alongside when missing). lookup is a new lookup entity (a user-editable value list): a text key,
     ClientValue and SeqNo, validity ActiveHiddenBlocked, with a note on seeding its values
     in a .ins. When the user's value_lists preference is "lookups", kind=enumeration for a
     new Cust enumeration writes a lookup instead; pass force_enumeration=True only when the

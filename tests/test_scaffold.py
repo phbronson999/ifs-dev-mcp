@@ -154,6 +154,17 @@ async def test_cust_only_entity_signatures_come_from_its_generated_base(tmp_path
     assert "which is older than CExampleThing-Cust.entity: run generate" in "\n".join(r["notes"]), r["notes"]
 
 
+async def test_history_line_uses_the_configured_sign(tmp_path):
+    ws = tmp_path / "workspace"
+    base = dataclasses.replace(S, cust=str(ws), core="")
+    r = await Scaffold(dataclasses.replace(base, sign="JoDoe")).file("views", "CExampleThing", component="APPSRV")
+    assert any(ln.endswith("  JoDoe   <describe the change>") for ln in r["text"].splitlines()), r["text"]
+    assert not any("Replace SIGN" in n for n in r["notes"])
+    r = await Scaffold(dataclasses.replace(base, sign="")).file("views", "CExampleThing", component="APPSRV")
+    assert any(ln.endswith("  SIGN    <describe the change>") for ln in r["text"].splitlines()), r["text"]
+    assert any("Replace SIGN" in n for n in r["notes"])
+
+
 # -- generation --
 
 @pytest.fixture

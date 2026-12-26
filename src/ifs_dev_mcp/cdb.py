@@ -132,13 +132,19 @@ def changed_from_core(cre: list[Block], base: list[Block]) -> list[str]:
             if c in base_cols and " ".join(base_cols[c].split()) != " ".join(ln.split())]
 
 
+def sign_column(sign: str) -> str:
+    """The Sign column of a history line: the configured signature, or the placeholder SIGN."""
+    return (sign.strip() or "SIGN").ljust(6) + "  "
+
+
 def file_name(description: str, component: str, today: dt.date | None = None) -> str:
     today = today or dt.date.today()
     desc = re.sub(r"[^A-Za-z0-9]+", "", description.title() if " " in description else description)
     return f"{today.strftime('%m%d%y')}_{desc}_{component.capitalize()}.cdb"
 
 
-def render(blocks: list[Block], name: str, component: str, history: str, today: dt.date | None = None) -> str:
+def render(blocks: list[Block], name: str, component: str, history: str, today: dt.date | None = None,
+           sign: str = "") -> str:
     today = today or dt.date.today()
     rule = "-" * 77
     out = [
@@ -151,7 +157,7 @@ def render(blocks: list[Block], name: str, component: str, history: str, today: 
         "--",
         "--  Date    Sign    History",
         "--  ------  ------  ---------------------------------------------------------",
-        f"--  {today.strftime('%m%d%y')}  SIGN    {history}",
+        f"--  {today.strftime('%m%d%y')}  {sign_column(sign)}{history}",
         rule,
         "",
     ]

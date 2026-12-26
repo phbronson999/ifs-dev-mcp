@@ -300,6 +300,7 @@ async def status() -> str:
         f"java: {settings.java}",
         f"JAR: {settings.jar}",
         f"docs: {settings.docs}",
+        settings.sign_status(),
     ]
     if PREFERENCES:
         lines.append(f"preferences: {', '.join(p.name for p in PREFERENCES)}")
@@ -354,7 +355,8 @@ async def scaffold_cust_file(
     (state-machine actions and conditions, custom reference checks), which the -Cust.plsql
     must implement. `projection` names the projection
     of a new client. With write=True the file is written to the Cust workspace (CRLF, no
-    BOM) if it doesn't exist yet; otherwise the content is returned for you to write.
+    BOM) if it doesn't exist yet; otherwise the content is returned for you to write. History
+    lines are signed with the `sign` setting (the placeholder SIGN when it isn't set).
     Always validate and generate the result. The notes include the user's design
     preferences for that file type (for example fragments over more projections and clients).
     """
@@ -392,7 +394,8 @@ async def scaffold_cdb(entity: str, description: str | None = None, component: s
     Anything an existing .cdb in the workspace already creates is left out. `description` names
     the file (<MMDDYY>_<Description>_<Component>.cdb, default the entity name); give `component`
     only for a new Cust entity that isn't in the workspace yet. With write=True the file is
-    written if it doesn't exist. See the marble-views-storage skill.
+    written if it doesn't exist. The history line is signed with the `sign` setting (the
+    placeholder SIGN when it isn't set). See the marble-views-storage skill.
     """
     try:
         r = await scaffold.cdb(entity, description, component)

@@ -746,6 +746,16 @@ class Scaffold:
             return Path(self.s.cust) / c / "source" / c / "database" / f"{name}-Cust.{ext}"
         return Path(self.s.cust) / c / "model" / c / f"{name}-Cust.{ext}"
 
+    def _workspace_component(self, name: str, model_kinds: tuple[str, ...]) -> str | None:
+        """The component of a Cust unit from its -Cust model file in the workspace, or None."""
+        if not self.s.cust:
+            return None
+        found = {p.parent.name.upper() for mk in model_kinds
+                 for p in Path(self.s.cust).glob(f"*/model/*/{name}-Cust.{mk}")}
+        if len(found) > 1:
+            raise ScaffoldError(f"{name} has -Cust model files in {', '.join(sorted(found))}: give component")
+        return found.pop() if found else None
+
     def _resolve(self, kind: str, name: str, component: str | None) -> tuple[str, Path | None, str]:
         """(component, Core model the file extends or None, model kind)."""
         model_kind = {"plsql": None, "views": "entity", "storage": "entity", "plsvc": "projection"}.get(kind, kind)
@@ -763,6 +773,8 @@ class Scaffold:
             if component and component.upper() != comp:
                 raise ScaffoldError(f"{name} is a Core {model_kind} in {comp}, not {component.upper()}")
             return comp, core, model_kind or "entity"
+        if not component:
+            component = self._workspace_component(name, SOURCE_MODELS.get(kind, (model_kind,)))
         if not component:
             raise ScaffoldError(
                 f"no Core {model_kind or 'entity/utility'} named {name}: for a new Cust unit, give component"

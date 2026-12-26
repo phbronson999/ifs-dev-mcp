@@ -288,6 +288,29 @@ async def test_cust_only_entity_signatures_come_from_its_generated_base(tmp_path
     assert "which is older than CExampleThing-Cust.entity: run generate" in "\n".join(r["notes"]), r["notes"]
 
 
+async def test_cust_only_unit_component_comes_from_the_workspace(tmp_path):
+    ws = tmp_path / "workspace"
+    sc = Scaffold(dataclasses.replace(S, core=str(tmp_path / "no-core"), cust=str(ws), sign="JoDoe"))
+    with pytest.raises(ScaffoldError, match="give component"):
+        await sc.file("plsql", "CExampleThing")
+    model = ws / "appsrv" / "model" / "appsrv" / "CExampleThing-Cust.entity"
+    model.parent.mkdir(parents=True)
+    model.write_text("<ENTITY/>")
+    r = await sc.file("plsql", "CExampleThing")
+    assert r["path"] == ws / "appsrv" / "source" / "appsrv" / "database" / "CExampleThing-Cust.plsql"
+    assert "--  Component:    APPSRV" in r["text"] and r["companion"] is None
+    util = ws / "order" / "model" / "order" / "CExampleUtil-Cust.utility"
+    util.parent.mkdir(parents=True)
+    util.write_text("<UTILITY/>")
+    assert (await sc.file("plsql", "CExampleUtil"))["path"].parents[1].name == "order"
+    # In two components: ambiguous
+    other = ws / "order" / "model" / "order" / "CExampleThing-Cust.entity"
+    other.write_text("<ENTITY/>")
+    with pytest.raises(ScaffoldError, match="APPSRV, ORDER: give component"):
+        await sc.file("plsql", "CExampleThing")
+    assert (await sc.file("plsql", "CExampleThing", component="ORDER"))["path"].parents[1].name == "order"
+
+
 async def test_history_line_uses_the_configured_sign(tmp_path):
     ws = tmp_path / "workspace"
     base = dataclasses.replace(S, cust=str(ws), core="")

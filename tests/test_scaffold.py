@@ -311,6 +311,27 @@ END Get___;
     assert get.body and get.signature == "FUNCTION Get___ RETURN VARCHAR2" and get.params == []
 
 
+def test_find_methods_matches_return_in_any_case():
+    src = """function Cached___ return NUMBER RESULT_CACHE RELIES_ON (example_tab)
+IS
+BEGIN
+   RETURN 1;
+END Cached___;
+
+FUNCTION Get_Return_Value___ (
+   a_ IN VARCHAR2 DEFAULT 'return',
+   b_ IN NUMBER ) return NUMBER
+IS
+BEGIN
+   RETURN 1;
+END Get_Return_Value___;
+"""
+    [cached] = find_methods(src, "Cached___")
+    assert cached.is_function and cached.params == []  # the RELIES_ON list isn't a parameter list
+    [get] = find_methods(src, "Get_Return_Value___")
+    assert get.params == ["a_", "b_"]
+
+
 CUST_BASE = """-------------------- BASE METHODS -------------------------------------------
 
 PROCEDURE Forward___ (

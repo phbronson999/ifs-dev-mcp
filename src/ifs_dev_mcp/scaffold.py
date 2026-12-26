@@ -865,6 +865,7 @@ class Scaffold:
         if exists:
             notes.insert(0, f"{path} already exists: edit it instead (it is never overwritten).")
         notes += ["Next: generate it, then scaffold_cdb for the table script (Cust components don't deploy the .cre)."]
+        notes += self._preference_notes("entity")
         return {"path": path, "text": text, "exists": exists, "notes": notes}
 
     def _xml_root(self, kind: str, body: list[str]) -> str:

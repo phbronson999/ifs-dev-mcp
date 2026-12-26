@@ -519,7 +519,8 @@ async def scaffold_entity(
 
     With write=True the file is written to <component>/model/<component>/ in the Cust
     workspace (CRLF, no BOM); an existing file is never overwritten. Then `generate` it and
-    run scaffold_cdb for the table.
+    run scaffold_cdb for the table. The notes include the user's design preferences for
+    entities, if any.
     """
     try:
         r = await asyncio.to_thread(scaffold.new_entity, name, component, attributes, associations, states, kind,

@@ -509,6 +509,7 @@ def _associations_xml(assocs: list[dict], declared: set[str], known_refs: set[st
                                            delete_custom=a.get("delete_custom")))
         except ScaffoldError as e:
             raise ScaffoldError(f"association {a['name']}: {e}") from None
+        notes += custom_delete_note(assoc_xml[-1])
         for col, alias, _ in use or []:
             used.add(alias or col)
             keys_other = not alias and col in via_ref
@@ -884,6 +885,64 @@ def implementation_stub(m: Method) -> str:
     from this body, so a different parameter mode (Core sometimes takes rec_ IN) generates too."""
     body = "   RETURN NULL;" if m.is_function else "   NULL;"
     return "\n".join([m.signature, "IS", "BEGIN", body, f"END {m.name};"])
+
+
+@dataclass
+class CustomDelete:
+    method: str
+    check: bool  # the check method; False: the delete method
+    behaviour: str  # CUSTOM or CUSTOMLIST
+    reference: str
+    to_entity: str
+    keys: list[str]  # this entity's key attributes, in the target's key order
+
+
+def custom_delete_methods(xml: str) -> list[CustomDelete]:
+    """The methods that CUSTOM/CUSTOMLIST associations name in DELETE_BEHAVIOUR_CUSTOM, from an
+    .entity's XML or one <ASSOCIATION> element. They are this entity's methods; the generator
+    doesn't declare them."""
+    try:
+        root = ET.fromstring(xml.lstrip("\ufeff").encode("utf-8"))
+    except ET.ParseError:
+        return []
+    local = lambda e: e.tag.rsplit("}", 1)[-1]  # noqa: E731
+    out = []
+    for a in root.iter():
+        if local(a) != "ASSOCIATION":
+            continue
+        kids = {local(c): c for c in a}
+        db = (getattr(kids.get("DELETE_BEHAVIOUR"), "text", None) or "").strip().upper()
+        custom = (getattr(kids.get("DELETE_BEHAVIOUR_CUSTOM"), "text", None) or "").strip()
+        if db not in ("CUSTOM", "CUSTOMLIST") or not custom:
+            continue
+        keys = [(n.text or "").strip() for aa in kids.get("ATTRIBUTES", []) for n in aa if local(n) == "NAME"]
+        for meth, check in zip(custom.strip("()").split(","), (True, False)):
+            if meth.strip():
+                out.append(CustomDelete(meth.strip(), check, db, (getattr(kids.get("NAME"), "text", None) or "").strip(),
+                                        (getattr(kids.get("TO_ENTITY"), "text", None) or "").strip(), keys))
+    return out
+
+
+def custom_delete_stub(c: CustomDelete) -> str:
+    """A body for a custom delete method. Reference_SYS calls it when a row of the referenced
+    entity is deleted, with that row's keys: CUSTOM passes them as one key_list_ string,
+    CUSTOMLIST each as its own VARCHAR2 value, in the target's key order (as Core's own
+    implementations take them)."""
+    params = ["key_list_"] if c.behaviour == "CUSTOM" or not c.keys else [_snake(k) + "_" for k in c.keys]
+    w = max(map(len, params))
+    sig = f"PROCEDURE {c.method} (\n" + ",\n".join(f"   {p.ljust(w)} IN VARCHAR2" for p in params) + " )"
+    return implementation_stub(Method(c.method, sig, params, False, None, 0))
+
+
+def custom_delete_note(xml: str) -> list[str]:
+    """For each CUSTOM/CUSTOMLIST association in `xml`: the methods the -Cust.plsql must have."""
+    by_ref: dict[str, list[CustomDelete]] = {}
+    for c in custom_delete_methods(xml):
+        by_ref.setdefault(c.reference, []).append(c)
+    return [f"{ref} has DELETE_BEHAVIOUR {cs[0].behaviour}: write {' and '.join(c.method for c in cs)} in the "
+            f"entity's -Cust.plsql (scaffold_cust_file kind=plsql adds stubs once the .entity is saved). "
+            f"{'They run' if len(cs) > 1 else 'It runs'} when a {cs[0].to_entity} row is deleted."
+            for ref, cs in by_ref.items()]
 
 
 # --------------------------------------------------------------------------------------
@@ -1407,6 +1466,8 @@ class Scaffold:
                              "(no @Override): fill in the stub.")
         if not core and model_kind == "entity":
             notes += self._required_bodies(name, comp, existing, overrides, path, stubs)
+        if model_kind == "entity":
+            notes += self._custom_delete_bodies(name, comp, core, existing, path, stubs)
         body = []
         for sec in PLSQL_SECTIONS:
             body += [_plsql_marker(sec), ""]
@@ -1439,6 +1500,32 @@ class Scaffold:
             return []
         return [f"{base.name} declares {', '.join(m.name for m in todo)} without a body, so {path.name} must "
                 "implement them (no @Override): stubs added, fill them in."]
+
+    def _custom_delete_bodies(self, name: str, comp: str, core: Path | None, existing: str, path: Path,
+                              stubs: dict[str, list[str]]) -> list[str]:
+        """Stubs for the check and delete methods the entity's -Cust.entity names in
+        DELETE_BEHAVIOUR_CUSTOM, when neither this file nor Core's .plsql has them. The generator
+        doesn't declare them, so nothing else asks for them."""
+        model = self._cust_path(comp, name, "entity")
+        if not model.is_file():
+            return []
+        have = existing
+        if core:
+            src = Path(self.s.core) / comp.lower() / "source" / comp.lower() / "database" / f"{name}.plsql"
+            if src.is_file():
+                have += "\n" + src.read_text("utf-8", errors="replace")
+        have += "\n" + "\n".join(s for ss in stubs.values() for s in ss)
+        todo: list[CustomDelete] = []
+        for c in custom_delete_methods(model.read_text("utf-8", errors="replace")):
+            if c.method.lower() in {t.method.lower() for t in todo} or find_methods(have, c.method):
+                continue
+            todo.append(c)
+            stubs.setdefault(section_for(c.method), []).append(custom_delete_stub(c))
+        if not todo:
+            return []
+        return [f"{model.name} names {', '.join(c.method for c in todo)} in DELETE_BEHAVIOUR_CUSTOM, so {path.name} "
+                "must implement them: stubs added. They run when a referenced row is deleted, with its keys; the check "
+                "method raises an error to stop the delete."]
 
     def _marble(self, kind: str, name: str, comp: str, core: Path | None, sections: list[str], projection: str | None) -> str:
         desc = "Put some useful description here ..."

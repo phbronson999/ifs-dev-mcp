@@ -12,6 +12,7 @@ import pytest
 from ifs_dev_mcp import cdb, config
 from ifs_dev_mcp.codegen import Codegen
 from ifs_dev_mcp.scaffold import (Scaffold, ScaffoldError, _parents_first, _references, attribute_xml,
+                                  custom_delete_methods, custom_delete_note, custom_delete_stub,
                                   entity_additions, entity_xml, find_methods, parse_flags, parse_type, reference_xml,
                                   use_pairs)
 
@@ -79,6 +80,26 @@ def test_reference_options_custom_delete_alias_view_reference_label():
         reference_xml("SiteRef", "Site", ["Contract of SiteRef"])
     with pytest.raises(ScaffoldError, match="use_labels needs one entry"):
         use_pairs(["Name"], None, ["A", "B"])
+
+
+def test_custom_delete_methods_stubs_and_notes():
+    x = reference_xml("CompanyRef", "Company", ["Company", "Contract in SiteRef"], delete_behaviour="CUSTOMLIST",
+                      delete_custom=["Check_Company_Delete__", "Remove_For_Company__"])
+    check, remove = custom_delete_methods(x)
+    assert (check.method, check.check, remove.method, remove.check) == ("Check_Company_Delete__", True, "Remove_For_Company__", False)
+    assert check.keys == ["Company", "Contract"] and check.to_entity == "Company"
+    assert custom_delete_stub(check) == ("PROCEDURE Check_Company_Delete__ (\n   company_  IN VARCHAR2,\n"
+                                         "   contract_ IN VARCHAR2 )\nIS\nBEGIN\n   NULL;\nEND Check_Company_Delete__;")
+    [note] = custom_delete_note(x)
+    assert "Check_Company_Delete__ and Remove_For_Company__" in note and "CUSTOMLIST" in note
+    # CUSTOM passes the keys as one string; a name written with a space after the comma still reads
+    x = reference_xml("SiteRef", "Site", ["Contract"], delete_behaviour="CUSTOM", delete_custom=["", "Remove_Things__"])
+    [remove] = custom_delete_methods(x.replace("(,", "(, "))
+    assert "PROCEDURE Remove_Things__ (\n   key_list_ IN VARCHAR2 )" in custom_delete_stub(remove)
+    assert custom_delete_methods(reference_xml("SiteRef", "Site", ["Contract"], delete_behaviour="NOCHECK")) == []
+    _, notes = entity_xml("CExampleThing", "EXAMPLE", THING, [dict(SITE_REF, delete_behaviour="CUSTOM",
+                                                                   delete_custom=["Check_Site_Delete__", ""])])
+    assert any("Check_Site_Delete__" in n for n in notes), notes
 
 
 def _tags(x: str) -> list[str]:
@@ -776,6 +797,33 @@ async def test_scaffold_entity_generates_reference_options(env):
     base = (gen / "CExampleThing-Base.plsql").read_text("utf-8")
     assert "Company_API.Get_Name(Site_API.Get_Company(contract))" in base  # Company in ContractRef
     assert "Site_API.Exist" in base and "Company_API.Exist" not in base  # a viewreference isn't checked
+    assert any("Check_Site_Delete__" in n for n in r["notes"]), r["notes"]
+
+    # The base doesn't declare the custom delete check; the plsql scaffold stubs it (CUSTOMLIST:
+    # one VARCHAR2 per key) and the stub generates.
+    assert "Check_Site_Delete__" not in base
+    p = await sc.file("plsql", "CExampleThing", component="APPSRV")
+    assert "\nPROCEDURE Check_Site_Delete__ (\n   contract_ IN VARCHAR2 )\nIS" in p["text"], p["notes"]
+    sc.write(p["path"], p["text"])
+    await _generate_clean(g, p["path"])
+    again = await sc.file("plsql", "CExampleThing", component="APPSRV")
+    assert "Check_Site_Delete__" not in again["text"]  # the file has it now
+
+
+@live
+async def test_core_entity_custom_delete_methods_are_stubbed(env):
+    """A CUSTOM reference added to a Core entity: its -Cust.plsql gets key_list_ stubs for the
+    check and delete methods, and they generate."""
+    sc, g = env
+    r = sc.add_to_entity("CustomerOrder", SALESMAN, [dict(SALESMAN_REF[0], delete_behaviour="CUSTOM",
+                                                          delete_custom=["Check_C_Salesman_Delete__", "C_Salesman_Delete__"])])
+    sc.write(r["path"], r["text"])
+    p = await sc.file("plsql", "CustomerOrder")
+    for meth in ("Check_C_Salesman_Delete__", "C_Salesman_Delete__"):
+        assert f"\nPROCEDURE {meth} (\n   key_list_ IN VARCHAR2 )\nIS" in p["text"], p["notes"]
+    assert p["text"].index("LU SPECIFIC PRIVATE METHODS") < p["text"].index("Check_C_Salesman_Delete__")
+    sc.write(p["path"], p["text"])
+    await _generate_clean(g, p["path"])
 
 
 @live

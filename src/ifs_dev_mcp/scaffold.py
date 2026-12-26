@@ -61,6 +61,12 @@ CLIENT_SECTIONS = [
 ]
 DATATYPES = ("TEXT", "NUMBER", "DATE", "TIMESTAMP", "TIME", "ENUMERATION", "LOOKUP", "BOOLEAN",
              "INTEGER", "LONG_TEXT", "BINARY", "ALPHA", "IDENTITY")
+# A /LIST column holds several delimited values; without a declare type the generator sizes it
+# for one value (VARCHAR2(20) for a lookup with a TEXT(10) key). Core's lookup lists use 4000.
+LIST_DECLARE_TYPE = "VARCHAR2(4000)"
+VALIDITIES = ("ActiveHiddenBlocked", "ActiveBlocked", "ActiveHidden", "DateInterval")
+DIAGRAMS = ["   <DIAGRAMS>", "      <DIAGRAM>", "         <NAME>State Machine</NAME>",
+            "         <DIAGRAM_TYPE>STATE_MACHINE</DIAGRAM_TYPE>", "      </DIAGRAM>", "   </DIAGRAMS>"]
 
 
 SIGN_NOTE = ("Replace SIGN in the history line with your signature (set `sign` in the config, or "
@@ -136,6 +142,9 @@ def parse_flags(flags: str) -> dict[str, int]:
 def _cgp(props: dict[str, str], indent: str) -> list[str]:
     if not props:
         return []
+    bad = [k for k in props if not re.fullmatch(r"[A-Z][A-Z0-9_]*", str(k))]
+    if bad:
+        raise ScaffoldError(f"code generation properties are UPPER_SNAKE (LABEL_TEXT, DB_SQL_IMPLEMENTATION), not {', '.join(map(str, bad))}")
     out = [f"{indent}<CODE_GENERATION_PROPERTIES>", f"{indent}   <CODE_GENERATION_PROPERTIES>"]
     for k in sorted(props):  # alphabetical inside the inner block
         out.append(f"{indent}      <{k}>{_x(props[k])}</{k}>")
@@ -153,11 +162,15 @@ def attribute_xml(
     enumeration: str | None = None,
     boolean_values: tuple[str, str] | None = None,
     derived: bool = False,
-    public: bool = True,
+    public: bool | None = None,
     properties: dict[str, str] | None = None,
     indent: str = "      ",
 ) -> str:
-    """One <ATTRIBUTE> block, elements in the order the generator expects."""
+    """One <ATTRIBUTE> block, elements in the order the generator expects.
+
+    Keys (flags K... or P...) are never public, as in Core: the generator always puts keys in
+    Public_Rec, and a public key adds them a second time (PLS-00410 when the .api is deployed).
+    A /LIST attribute (format LIST) gets a column declare type wide enough for several values."""
     dtype = datatype.strip().upper()
     if dtype not in DATATYPES:
         raise ScaffoldError(f"datatype {datatype!r} must be one of {', '.join(DATATYPES)} (not STRING/VARCHAR2/CLOB)")
@@ -168,6 +181,17 @@ def attribute_xml(
     if dtype == "BOOLEAN" and not boolean_values:
         raise ScaffoldError("BOOLEAN needs boolean_values, e.g. ['Yes', 'No']")
     isf = parse_flags(flags)
+    key = bool(isf["IS_PRIMARY_KEY"])
+    if public is None:
+        public = not key
+    elif public and key:
+        raise ScaffoldError(f"{name} is a key, and keys are never public: the generator already puts keys in Public_Rec, "
+                            "so a public key is added twice and the .api fails to compile (PLS-00410)")
+    format = format.strip().lstrip("/").upper() if format else None
+    if format == "LIST":
+        if dtype not in ("ENUMERATION", "LOOKUP"):
+            raise ScaffoldError("/LIST is only for ENUMERATION and LOOKUP attributes")
+        properties = {"DB_TABLE_COLUMN_DECLARE_TYPE": LIST_DECLARE_TYPE, **(properties or {})}
     i2 = indent + "   "
     out = [f"{indent}<ATTRIBUTE>", *_cgp(properties or {}, i2), f"{i2}<NAME>{_x(name)}</NAME>"]
     order = ["IS_PRIMARY_KEY", "IS_PARENT_KEY", "IS_PUBLIC", "IS_MANDATORY", "IS_SERVER_GENERATED",
@@ -179,10 +203,10 @@ def attribute_xml(
         out.append(f"{i2}<LENGTH>{int(length)}</LENGTH>")
     if precision is not None:
         out.append(f"{i2}<PRECISION>{int(precision)}</PRECISION>")
-    if format:
-        out.append(f"{i2}<FORMAT>{_x(format.upper())}</FORMAT>")
     if enumeration:
         out.append(f"{i2}<ENUMERATION_NAME>{_x(enumeration)}</ENUMERATION_NAME>")
+    if format:  # after ENUMERATION_NAME, as in every Core /LIST attribute
+        out.append(f"{i2}<FORMAT>{_x(format)}</FORMAT>")
     if boolean_values:
         t, f = boolean_values
         out += [f"{i2}<BOOLEAN_TRUE_VALUE>{_x(t)}</BOOLEAN_TRUE_VALUE>", f"{i2}<BOOLEAN_FALSE_VALUE>{_x(f)}</BOOLEAN_FALSE_VALUE>"]
@@ -235,6 +259,228 @@ def reference_xml(
         out.append(f"{i2}</USE_DEFINITIONS>")
     out.append(f"{indent}</ASSOCIATION>")
     return "\n".join(out)
+
+
+def use_pairs(columns: list[str] | None, aliases: list[str] | None) -> list[tuple[str, str | None]] | None:
+    """use_columns / use_aliases (one alias per column, '' for none) -> reference_xml's `use`."""
+    if not columns:
+        return None
+    aliases = aliases or [""] * len(columns)
+    if len(aliases) != len(columns):
+        raise ScaffoldError("use_aliases needs one entry per use_columns entry")
+    return [(c, a or None) for c, a in zip(columns, aliases)]
+
+
+_TYPE = re.compile(r"([A-Za-z_]+)\s*(?:\(\s*([^()]*?)\s*\))?\s*(?:/\s*([A-Za-z]+))?")
+
+
+def parse_type(text: str) -> dict:
+    """A text-syntax type ('TEXT(100)/UPPERCASE', 'LOOKUP(CExampleColor)/LIST', 'NUMBER') ->
+    attribute_xml arguments (datatype, and length/precision/enumeration/format when given)."""
+    m = _TYPE.fullmatch(str(text).strip())
+    if not m:
+        raise ScaffoldError(f"datatype {text!r}: write it as in the text syntax, e.g. TEXT(100), TEXT(5)/UPPERCASE, "
+                            "NUMBER, ENUMERATION(CExampleStatus), LOOKUP(CExampleColor)/LIST")
+    dtype, arg, fmt = m.group(1).upper(), m.group(2), m.group(3)
+    out: dict = {"datatype": dtype}
+    if arg:
+        if dtype in ("TEXT", "ALPHA", "NUMBER"):
+            if not arg.isdigit():
+                raise ScaffoldError(f"datatype {text!r}: {dtype}(n) takes a whole number")
+            out["length" if dtype != "NUMBER" else "precision"] = int(arg)
+        elif dtype in ("ENUMERATION", "LOOKUP"):
+            out["enumeration"] = arg
+        else:
+            raise ScaffoldError(f"datatype {text!r}: {dtype} takes no (...)")
+    if fmt:
+        out["format"] = fmt.upper()
+    return out
+
+
+ATTRIBUTE_KEYS = ("name", "datatype", "flags", "length", "precision", "format", "enumeration", "boolean_values",
+                  "derived", "public", "properties")
+ASSOCIATION_KEYS = ("name", "to_entity", "keys", "target_keys", "use_columns", "use_aliases", "delete_behaviour",
+                    "parent", "properties")
+STATE_KEYS = ("name", "type", "entry_actions", "exit_actions", "transitions")
+TRANSITION_KEYS = ("event", "condition", "do_action", "to_state")
+STATE_TYPES = {"STATE": "STATE", "INITIAL": "INITIAL_STATE", "INITIAL_STATE": "INITIAL_STATE",
+               "FINAL": "FINAL_STATE", "FINAL_STATE": "FINAL_STATE"}
+
+
+def _spec(what: str, spec, keys: tuple[str, ...], required: tuple[str, ...]) -> dict:
+    if not isinstance(spec, dict):
+        raise ScaffoldError(f"each {what} is an object with {', '.join(keys)}")
+    unknown = [k for k in spec if k not in keys]
+    if unknown:
+        raise ScaffoldError(f"{what} {spec.get('name', '')}: unknown {', '.join(unknown)} (use {', '.join(keys)})".replace("  ", " "))
+    missing = [k for k in required if not spec.get(k)]
+    if missing:
+        raise ScaffoldError(f"{what} {spec.get('name', '')}: needs {', '.join(missing)}".replace("  ", " "))
+    return spec
+
+
+def _attribute(spec: dict) -> str:
+    args = {k: v for k, v in spec.items() if k not in ("name", "datatype") and v is not None}
+    for k, v in parse_type(spec["datatype"]).items():
+        if k != "datatype" and args.get(k, v) != v:
+            raise ScaffoldError(f"{k} {args[k]!r} doesn't match datatype {spec['datatype']!r}")
+        args[k] = v
+    if "boolean_values" in args:
+        if len(args["boolean_values"]) != 2:
+            raise ScaffoldError("boolean_values needs [true value, false value]")
+        args["boolean_values"] = tuple(args["boolean_values"])
+    return attribute_xml(spec["name"], **args)
+
+
+def _actions(tag: str, actions, indent: str) -> list[str]:
+    """ENTRY_ACTIONS / EXIT_ACTIONS: each action is a DO_ACTION name (or list of names), or
+    {condition, do_action}."""
+    if not actions:
+        return []
+    i2, i3 = indent + "   ", indent + "      "
+    out = [f"{indent}<{tag}>"]
+    for a in actions if isinstance(actions, list) else [actions]:
+        a = a if isinstance(a, dict) else {"do_action": a}
+        _spec("action", a, ("condition", "do_action"), ("do_action",))
+        out.append(f"{i2}<ACTION>")
+        if a.get("condition"):
+            out.append(f"{i3}<CONDITION>{_x(a['condition'])}</CONDITION>")
+        out += [f"{i3}<DO_ACTION>{_x(_names(a['do_action']))}</DO_ACTION>", f"{i2}</ACTION>"]
+    out.append(f"{indent}</{tag}>")
+    return out
+
+
+def _names(v) -> str:
+    return ",".join(v) if isinstance(v, list) else str(v)
+
+
+def states_xml(states: list[dict], indent: str = "   ") -> list[str]:
+    """The <STATES> block. The state named {start} is the initial state (text syntax
+    `startstate`); other states are STATE unless `type` says FINAL."""
+    names = [_spec("state", s, STATE_KEYS, ("name",))["name"] for s in states]
+    dupes = sorted({n for n in names if names.count(n) > 1})
+    if dupes:
+        raise ScaffoldError(f"state {', '.join(dupes)} is listed more than once")
+    i1, i2, i3, i4 = (indent + "   " * n for n in range(1, 5))
+    out, initial = [f"{indent}<STATES>"], []
+    for s in states:
+        st = STATE_TYPES.get(str(s.get("type") or ("INITIAL" if s["name"] == "{start}" else "STATE")).upper())
+        if not st:
+            raise ScaffoldError(f"state {s['name']}: type is STATE, INITIAL or FINAL")
+        if st == "INITIAL_STATE":
+            initial.append(s["name"])
+        out += [f"{i1}<STATE>", f"{i2}<NAME>{_x(s['name'])}</NAME>", f"{i2}<STATE_TYPE>{st}</STATE_TYPE>"]
+        out += _actions("ENTRY_ACTIONS", s.get("entry_actions"), i2)
+        if s.get("transitions"):
+            out.append(f"{i2}<TRANSITIONS>")
+            for t in s["transitions"]:
+                _spec(f"transition of state {s['name']}:", t, TRANSITION_KEYS, ())
+                if not any(t.get(k) for k in TRANSITION_KEYS):
+                    raise ScaffoldError(f"state {s['name']}: a transition needs event, condition, do_action or to_state")
+                to = t.get("to_state")
+                if to and to not in names:
+                    raise ScaffoldError(f"state {s['name']}: transition to {to}, which isn't in states")
+                if to == "{start}":
+                    raise ScaffoldError(f"state {s['name']}: no transition can go to {{start}}")
+                out.append(f"{i3}<TRANSITION>")
+                for k in TRANSITION_KEYS:  # EVENT, CONDITION, DO_ACTION, TO_STATE
+                    if t.get(k):
+                        out.append(f"{i4}<{k.upper()}>{_x(_names(t[k]))}</{k.upper()}>")
+                out.append(f"{i3}</TRANSITION>")
+            out.append(f"{i2}</TRANSITIONS>")
+        out += _actions("EXIT_ACTIONS", s.get("exit_actions"), i2)
+        out.append(f"{i1}</STATE>")
+    if len(initial) != 1:
+        raise ScaffoldError("states need exactly one initial state: a state named {start} with a transition to the first real state"
+                            + (f" (found {', '.join(initial)})" if initial else ""))
+    out.append(f"{indent}</STATES>")
+    return out
+
+
+def entity_xml(
+    name: str,
+    component: str,
+    attributes: list[dict],
+    associations: list[dict] | None = None,
+    states: list[dict] | None = None,
+    kind: str = "normal",
+    properties: dict[str, str] | None = None,
+    validity: str | None = None,
+) -> tuple[str, list[str]]:
+    """A whole new Cust entity's XML, in the skill's element order, with the attribute and
+    reference rules of attribute_xml / reference_xml. Returns (text, notes)."""
+    if not re.fullmatch(r"[A-Z][A-Za-z0-9]*", name or ""):
+        raise ScaffoldError(f"name {name!r} must be PascalCase letters and digits, e.g. CExampleThing")
+    if not re.fullmatch(r"[A-Za-z][A-Za-z0-9_]*", component or ""):
+        raise ScaffoldError("component is the component name, e.g. EXAMPLE")
+    kind = (kind or "normal").lower()
+    if kind not in ("normal", "lookup"):
+        raise ScaffoldError("kind is normal or lookup")
+    if validity and validity not in VALIDITIES:
+        raise ScaffoldError(f"validity must be one of {', '.join(VALIDITIES)}")
+    if not attributes:
+        raise ScaffoldError("a new entity needs attributes, starting with its key (flags KMI-L, or K---- for a server-set key)")
+    notes: list[str] = []
+    attrs = [_spec("attribute", a, ATTRIBUTE_KEYS, ("name", "datatype")) for a in attributes]
+    assocs = [_spec("association", a, ASSOCIATION_KEYS, ("name", "to_entity", "keys")) for a in associations or []]
+    for what, items in (("attribute", attrs), ("association", assocs)):
+        seen = [i["name"].lower() for i in items]
+        dupes = sorted({i["name"] for i in items if seen.count(i["name"].lower()) > 1})
+        if dupes:
+            raise ScaffoldError(f"{what} {', '.join(dupes)} is listed more than once")
+
+    attr_xml = []
+    for a in attrs:
+        try:
+            attr_xml.append(_attribute(a))
+        except ScaffoldError as e:
+            raise ScaffoldError(f"attribute {a['name']}: {e}") from None
+    flags = {a["name"]: parse_flags(a.get("flags") or "A-IU-") for a in attrs}
+    if not any(f["IS_PRIMARY_KEY"] for f in flags.values()):
+        raise ScaffoldError("a new entity needs a key attribute (flags KMI-L, or K---- for a server-set key; P... for a parent key)")
+    declared = {a["name"] for a in attrs}
+
+    assoc_xml, used = [], set()
+    for a in assocs:
+        missing = [k for k in a["keys"] if k not in declared]
+        if missing:
+            raise ScaffoldError(f"association {a['name']}: key {', '.join(missing)} isn't one of the attributes")
+        try:
+            use = use_pairs(a.get("use_columns"), a.get("use_aliases"))
+            assoc_xml.append(reference_xml(a["name"], a["to_entity"], a["keys"], a.get("target_keys"), use,
+                                           a.get("delete_behaviour"), bool(a.get("parent")), a.get("properties")))
+        except ScaffoldError as e:
+            raise ScaffoldError(f"association {a['name']}: {e}") from None
+        for col, alias in use or []:
+            used.add(alias or col)
+            if (alias or col) not in declared:
+                notes.append(f"{a['name']} brings in {alias or col}, but there's no derived attribute of that name to hold it.")
+    for a in attrs:
+        if a.get("derived") and a["name"] not in used and "DB_SQL_IMPLEMENTATION" not in (a.get("properties") or {}):
+            notes.append(f"{a['name']} is derived but nothing provides its value: add a use_columns entry on a "
+                         "reference, or properties {\"DB_SQL_IMPLEMENTATION\": \"...\"}.")
+    if any(f["IS_PARENT_KEY"] for f in flags.values()) and not any(a.get("parent") for a in assocs):
+        notes.append("A parent key (flags P...) comes from a parent association: add one with parent=true.")
+
+    cgp = dict(properties or {})
+    if kind == "lookup":
+        cgp.setdefault("DB_IMPLEMENTATION", "lookup")
+    body = _cgp(cgp, "   ") or ["   " + ln for ln in EMPTY_CGP]
+    body += [*DIAGRAMS, f"   <NAME>{name}</NAME>", f"   <COMPONENT>{component.upper()}</COMPONENT>", "   <LAYER>Cust</LAYER>"]
+    if validity:
+        body.append(f"   <VALIDITY>{validity}</VALIDITY>")
+    body += ["   <ATTRIBUTES>", *attr_xml, "   </ATTRIBUTES>"]
+    if assoc_xml:
+        body += ["   <ASSOCIATIONS>", *assoc_xml, "   </ASSOCIATIONS>"]
+    if states:
+        body += states_xml(states)
+        notes.append("Each CONDITION and DO_ACTION name becomes a method to write in the -Cust.plsql (marble-plsql skill).")
+    return xml_root("entity", body), notes
+
+
+def xml_root(kind: str, body: list[str]) -> str:
+    root = kind.upper()
+    return "\n".join(['<?xml version="1.0" encoding="UTF-8"?>', f'<{root} {XSI} xmlns="{NS[kind]}">', *body, f"</{root}>"])
 
 
 # --------------------------------------------------------------------------------------
@@ -464,7 +710,8 @@ class Scaffold:
         if kind == "entity":
             text = self._entity(name, comp, extends=bool(core))
             notes.append("Add ATTRIBUTES/ASSOCIATIONS with scaffold_attribute / scaffold_reference."
-                         + (" List only what you add." if core else " A new entity needs a key attribute (flags K...)."))
+                         + (" List only what you add." if core else " A new entity needs a key attribute (flags K...);"
+                            " scaffold_entity writes a whole new entity in one call."))
         elif kind == "enumeration":
             text = self._enumeration(name, comp)
             notes.append("Add VALUES: each <VALUE> needs only <NAME>; db and client values default from it.")
@@ -597,9 +844,32 @@ class Scaffold:
                 return {"path": path, "text": text, "candidates": [path]}
         return {"path": None, "text": None, "candidates": candidates}
 
+    def new_entity(self, name: str, component: str | None, attributes: list[dict], associations: list[dict] | None = None,
+                   states: list[dict] | None = None, kind: str = "normal", properties: dict[str, str] | None = None,
+                   validity: str | None = None) -> dict:
+        """A whole new Cust entity in one go (entity_xml), with its path in the workspace."""
+        if name.endswith("-Cust"):
+            name = name[:-5]
+        if not component:
+            raise ScaffoldError("give component: the component the new entity belongs to, e.g. EXAMPLE")
+        core = self.core_model(name, "entity")
+        if core:
+            raise ScaffoldError(f"{name} is a Core entity ({core}): extend it with scaffold_cust_file kind=entity and "
+                                "scaffold_attribute / scaffold_reference, listing only what you add")
+        text, notes = entity_xml(name, component, attributes, associations, states, kind, properties, validity)
+        path = self._cust_path(component.upper(), name, "entity")
+        other = [p for p in Path(self.s.cust).glob(f"*/model/*/{name}-Cust.entity") if p != path]
+        if other:
+            raise ScaffoldError(f"{other[0]} already exists in another component: {name} isn't a new entity")
+        exists = path.is_file()
+        if exists:
+            notes.insert(0, f"{path} already exists: edit it instead (it is never overwritten).")
+        notes += ["Next: generate it, then scaffold_cdb for the table script (Cust components don't deploy the .cre)."]
+        notes += self._preference_notes("entity")
+        return {"path": path, "text": text, "exists": exists, "notes": notes}
+
     def _xml_root(self, kind: str, body: list[str]) -> str:
-        root = kind.upper()
-        return "\n".join(['<?xml version="1.0" encoding="UTF-8"?>', f'<{root} {XSI} xmlns="{NS[kind]}">', *body, f"</{root}>"])
+        return xml_root(kind, body)
 
     def _utility(self, name: str, comp: str) -> str:
         return self._xml_root("utility", [f"   <NAME>{_x(name)}</NAME>", f"   <COMPONENT>{comp}</COMPONENT>", "   <LAYER>Cust</LAYER>"])
@@ -609,13 +879,11 @@ class Scaffold:
         if extends:
             return self._xml_root("entity", head)
         cgp = ["   " + ln for ln in EMPTY_CGP]
-        diagrams = ["   <DIAGRAMS>", "      <DIAGRAM>", "         <NAME>State Machine</NAME>",
-                    "         <DIAGRAM_TYPE>STATE_MACHINE</DIAGRAM_TYPE>", "      </DIAGRAM>", "   </DIAGRAMS>"]
-        return self._xml_root("entity", [*cgp, *diagrams, *head])
+        return self._xml_root("entity", [*cgp, *DIAGRAMS, *head])
 
     def _enumeration(self, name: str, comp: str) -> str:
         cgp = ["   " + ln for ln in EMPTY_CGP]
-        return self._xml_root("enumeration", [*cgp, f"   <NAME>{_x(name)}</NAME>", f"   <COMPONENT>{comp}</COMPONENT>",
+        return self._xml_root("enumeration",[*cgp, f"   <NAME>{_x(name)}</NAME>", f"   <COMPONENT>{comp}</COMPONENT>",
                                               "   <LAYER>Cust</LAYER>", "   <VALUES>", "   </VALUES>"])
 
     async def _plsql(self, name: str, comp: str, core: Path | None, model_kind: str, overrides: list[str],

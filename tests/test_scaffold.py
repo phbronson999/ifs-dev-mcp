@@ -67,6 +67,17 @@ END Get_It___;
     assert find_methods(src, "Spec___") == []  # declarations without a body are skipped
 
 
+async def test_history_line_uses_the_configured_sign(tmp_path):
+    ws = tmp_path / "workspace"
+    base = dataclasses.replace(S, cust=str(ws), core="")
+    r = await Scaffold(dataclasses.replace(base, sign="JoDoe")).file("views", "CExampleThing", component="APPSRV")
+    assert any(ln.endswith("  JoDoe   <describe the change>") for ln in r["text"].splitlines()), r["text"]
+    assert not any("Replace SIGN" in n for n in r["notes"])
+    r = await Scaffold(dataclasses.replace(base, sign="")).file("views", "CExampleThing", component="APPSRV")
+    assert any(ln.endswith("  SIGN    <describe the change>") for ln in r["text"].splitlines()), r["text"]
+    assert any("Replace SIGN" in n for n in r["notes"])
+
+
 # -- generation --
 
 @pytest.fixture

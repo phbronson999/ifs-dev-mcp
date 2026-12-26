@@ -32,3 +32,7 @@ gen_mode = "shadow"
 # The documentation vault, or an unzipped "Download as Obsidian vault" folder.
 docs = 'C:\path\to\IFS-Dev-Docs-Vault'
 # docs_exclude = [".obsidian", ".claude", ".git", ".trash", "Projects"]
+
+# Your signature for the history lines of scaffolded files and .cdb scripts (the Sign column,
+# for example "JoDoe"). Not set: the lines get the placeholder SIGN, to replace by hand.
+# sign = '...'

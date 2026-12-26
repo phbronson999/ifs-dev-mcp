@@ -44,6 +44,8 @@ class Settings:
     docs_exclude: list[str] = field(
         default_factory=lambda: [".obsidian", ".claude", ".git", ".trash", "Projects"]
     )
+    # The signature in the history lines of scaffolded files. Empty: the placeholder `SIGN`.
+    sign: str = ""
 
     # ---- derived paths -------------------------------------------------------------
 
@@ -68,6 +70,11 @@ class Settings:
     def devstudio_gen_root(self) -> Path:
         """Developer Studio's own output for the real project."""
         return self.project_dir / "build" / "gen"
+
+    def sign_status(self) -> str:
+        if self.sign.strip():
+            return f"sign: {self.sign.strip()}"
+        return "sign: not set (history lines get the placeholder SIGN)"
 
     def problems(self) -> list[str]:
         out = []

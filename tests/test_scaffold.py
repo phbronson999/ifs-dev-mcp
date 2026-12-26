@@ -167,6 +167,31 @@ END Get_It___;
     assert not s.body and s.signature == "PROCEDURE Spec___ (a_ IN VARCHAR2 )" and s.params == ["a_"]
 
 
+def test_find_methods_ignores_trailing_comments():
+    src = """PROCEDURE Commented___ (
+   a_    IN     VARCHAR2, -- the first value (see b_;
+   attr_ IN OUT VARCHAR2 ); -- note;
+
+PROCEDURE Commented___ (
+   a_    IN     VARCHAR2, -- the first value (see b_;
+   attr_ IN OUT VARCHAR2 ) -- note;
+IS
+BEGIN
+   NULL;
+END Commented___;
+
+FUNCTION Get___ RETURN VARCHAR2 IS -- note; here
+BEGIN
+   RETURN '--;';
+END Get___;
+"""
+    spec, impl = find_methods(src, "Commented___", specs=True)
+    assert not spec.body and spec.signature.endswith("\n   attr_ IN OUT VARCHAR2 )") and spec.params == ["a_", "attr_"]
+    assert impl.body and impl.signature.endswith("attr_ IN OUT VARCHAR2 ) -- note;") and impl.params == ["a_", "attr_"]
+    [get] = find_methods(src, "Get___")
+    assert get.body and get.signature == "FUNCTION Get___ RETURN VARCHAR2" and get.params == []
+
+
 CUST_BASE = """-------------------- BASE METHODS -------------------------------------------
 
 PROCEDURE Forward___ (
@@ -525,6 +550,21 @@ async def test_scaffold_entity_generates_lookup_list_reference_and_states(env, t
     assert "@Override" not in p["text"]
     sc.write(p["path"], p["text"])
     await _generate_clean(g, p["path"])
+
+    # The stub copies the base declaration (rec_ IN OUT). The generator writes the .apy's
+    # forward declaration from the implementation, so Core's IN variant (CcCase.Enter_Open___
+    # takes rec_ IN) generates cleanly too, with a matching declaration.
+    def rec_modes() -> list[str]:
+        apy = (gen / "CExampleThing.apy").read_text("utf-8")
+        return re.findall(r"PROCEDURE Notify_Planner___ \(\s*rec_\s+(IN OUT|IN)\s", apy)
+
+    assert rec_modes() == ["IN OUT", "IN OUT"]
+    raw = p["path"].read_bytes()
+    variant = raw.replace(b"Notify_Planner___ (\r\n   rec_  IN OUT", b"Notify_Planner___ (\r\n   rec_  IN    ")
+    assert variant != raw
+    p["path"].write_bytes(variant)
+    await _generate_clean(g, p["path"])
+    assert rec_modes() == ["IN", "IN"]
 
     # It never replaces a file, and it won't redo a Core entity.
     again = sc.new_entity("CExampleThing", "APPSRV", attrs)

@@ -1,7 +1,8 @@
 """Settings, read from a TOML file and overridden by environment variables.
 
 The config file is `$IFS_DEV_MCP_CONFIG`, or `%LOCALAPPDATA%\\ifs-dev-mcp\\config.toml`.
-Every key can also be set as an environment variable, `IFS_DEV_MCP_<KEY>` (upper case).
+Every key can also be set as an environment variable, `IFS_DEV_MCP_<KEY>` (upper case),
+except the `[preferences]` table.
 """
 
 from __future__ import annotations
@@ -44,6 +45,8 @@ class Settings:
     docs_exclude: list[str] = field(
         default_factory=lambda: [".obsidian", ".claude", ".git", ".trash", "Projects"]
     )
+    # The user's design preferences, passed on with the matching skills (see preferences.py).
+    preferences: dict = field(default_factory=dict)
 
     # ---- derived paths -------------------------------------------------------------
 
@@ -125,7 +128,7 @@ def load() -> Settings:
     s = Settings()
     for name, default in vars(Settings()).items():
         env = os.environ.get(f"IFS_DEV_MCP_{name.upper()}")
-        if env is not None:
+        if env is not None and not isinstance(default, dict):
             values[name] = env.split(os.pathsep) if isinstance(default, list) else env
         if name in values:
             setattr(s, name, values[name])

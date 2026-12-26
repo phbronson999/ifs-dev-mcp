@@ -23,7 +23,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from xml.sax.saxutils import escape
 
-from . import cdb
+from . import cdb, preferences
 from .codegen import (GENERATE_REQUEST, CodegenError, LspClient, _unknown_method, check_result, from_uri,
                       request_changed, to_uri)
 from .config import DATA_DIR, Settings
@@ -550,6 +550,7 @@ class Scaffold:
                     notes.insert(0, f"The generator also needs {cpath.name} in the workspace: write it too (shown below).")
                 else:
                     notes.insert(0, f"Create {cpath.name} first (scaffold_cust_file kind={mk}): the generator needs it.")
+        notes += self._preference_notes(kind)
         return {"path": path, "text": text, "exists": exists, "notes": notes, "extends": core, "companion": companion}
 
     async def cdb(self, name: str, description: str | None = None, component: str | None = None) -> dict:
@@ -603,7 +604,13 @@ class Scaffold:
         if path.exists():
             notes.insert(0, f"{path} already exists: add these blocks to it, or pass another description.")
         notes.append("Replace SIGN in the history line with your signature.")
+        notes += self._preference_notes("cdb")
         return {"path": path, "text": text, "notes": notes, "cre": cre}
+
+    def _preference_notes(self, kind: str) -> list[str]:
+        """The user's design preferences that go with this file type's skill."""
+        prefs, _ = preferences.parse(self.s.preferences)
+        return preferences.notes(preferences.for_kind(prefs, kind))
 
     def missing_model(self, source: Path) -> dict | None:
         """For a -Cust source file whose -Cust model file isn't in the workspace: the file to

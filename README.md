@@ -77,6 +77,8 @@ Set `sign` to your signature, and the history lines of scaffolded files and `.cd
 
 The example starts in shadow mode (see [Start in shadow mode](#start-in-shadow-mode)).
 
+Optionally, add your design preferences (see [Design preferences](#design-preferences)).
+
 ### 6. Register the server
 
 **Claude Code**, for every folder you work in:
@@ -118,7 +120,7 @@ Before letting the agent write into your project's `build\gen`, run with `gen_mo
 | Dependency map | `unit`, `find`, `callers`, `callees`, `impact`, `trace`, `findings`. When Cust files change, the index is rebuilt in the background and swapped in; other queries note that they may be stale, and `findings` waits for the rebuild. `findings` lists findings that involve Cust code; `include_core` adds Core-only ones |
 | Scaffolding | `scaffold_cust_file` (entity, enumeration, utility, plsql, plsvc, views, storage, projection, client: path, header, sections; `-Cust` extensions of Core units or new Cust units; plsql `@Override` stubs with the exact signature from Core or IFS's generated base; the `-Cust` model file the generator needs alongside Cust source; `write=True` writes new files with CRLF), `scaffold_attribute` and `scaffold_reference` (model XML in the generator's element order, from the text syntax's flags), `scaffold_cdb` (the `.cdb` database change script from the generated `.cre`: a new Cust table, or only what the Cust layer adds to a Core table, minus what existing `.cdb` files already create) |
 | Real examples | `find_examples`: a construct's uses in the Cust workspace, then Core (skipping components the solution set leaves out), with counts per component and short excerpts |
-| Docs and skills | `search_docs`, `read_doc`, `list_skills`, `read_skill` (skills are also resources: `skill://<name>`) |
+| Docs and skills | `search_docs`, `read_doc`, `list_skills`, `read_skill` (skills are also resources: `skill://<name>`; a skill ends with your [design preferences](#design-preferences) for it) |
 | Setup check | `status` |
 
 **Prompts** walk the agent through common Cust tasks step by step, naming the tools and skills to use: `add-cust-attribute`, `new-cust-entity`, `extend-enumeration`, `override-plsql-method`, `add-cust-view-columns`, `override-projection-entity`, `new-client-page`. In Claude Code they appear as slash commands, for example `/mcp__ifs-dev__add-cust-attribute`. They're Markdown templates in [src/ifs_dev_mcp/prompts/](src/ifs_dev_mcp/prompts/).
@@ -129,6 +131,29 @@ The loop the server teaches the agent: look up (`unit`, `find_examples`, docs, s
 
 - **`in-place`** (the default when the config doesn't set it): generates into the project's real `build\gen`, exactly like Developer Studio, so Developer Studio deploys what the agent generated. Developer Studio marks some generated files read-only; the generator overwrites them and keeps the flag, and new files are left writable. Any output that lands outside `build\gen` is reported as an error.
 - **`shadow`**: the workspace is mirrored into `%LOCALAPPDATA%\ifs-dev-mcp\shadow\workspace` (only changed files are copied) and generated there; Developer Studio's `build\gen` is never touched. `compare_with_devstudio` diffs the two outputs.
+
+## Design preferences
+
+The skills describe what IFS supports. Where IFS allows several valid designs, a `[preferences]` section at the end of `config.toml` says which one you want:
+
+```toml
+[preferences]
+ui_structure = "fragments"
+value_lists = "lookups"
+cdb = "per_feature"
+history = "Date history lines MMDDYY, and put the newest entry first."
+```
+
+A value is a named option or a short rule in your own words. Each preference goes with some skills: `read_skill` adds it to the end of their `SKILL.md`, the server instructions list it, and `scaffold_cust_file` and `scaffold_cdb` repeat it in their notes for those file types. `status` lists the preferences it read, and any it couldn't.
+
+| Name | Options | Skills |
+|---|---|---|
+| `ui_structure` | `fragments`: several fragments included into fewer projections and clients. `projections`: one projection and one client per feature area | `marble-client`, `marble-projection`, `marble-fragment` |
+| `value_lists` | `lookups`: a lookup entity over an enumeration, even for values that won't change. `enumerations`: an enumeration for a fixed list | `marble-entity`, `marble-enumeration` |
+| `cdb` | `per_feature`: one `.cdb` for all of a feature's database changes. `per_entity`: one per entity change | `marble-views-storage` |
+| any other name | none: the text is the rule | every skill |
+
+To choose the skills for a rule, use a table: `naming = { rule = "...", skills = ["marble-client", "marble-fragment"] }`.
 
 ## How it works
 

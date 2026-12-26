@@ -217,61 +217,107 @@ def attribute_xml(
     return "\n".join(out)
 
 
+_KEY = re.compile(r"\s*([A-Za-z][A-Za-z0-9_]*)(?:\s+in\s+([A-Za-z][A-Za-z0-9_]*))?\s*")
+_METHOD_NAME = re.compile(r"[A-Za-z][A-Za-z0-9_]*")
+
+
+def parse_key(key: str) -> tuple[str, str | None]:
+    """A reference key as in the text syntax: 'Contract', or 'AgencyId in DirectorRef' for a key
+    brought in by another reference -> (attribute, that reference or None)."""
+    m = _KEY.fullmatch(str(key))
+    if not m:
+        raise ScaffoldError(f"key {key!r}: write an attribute name, or 'Attr in OtherRef' for a value another reference brings in")
+    return m.group(1), m.group(2)
+
+
 def reference_xml(
     name: str,
     to_entity: str,
     keys: list[str],
     target_keys: list[str] | None = None,
-    use: list[tuple[str, str | None]] | None = None,
+    use: list[tuple] | None = None,
     delete_behaviour: str | None = None,
     parent: bool = False,
     properties: dict[str, str] | None = None,
     indent: str = "      ",
+    view_reference: bool = False,
+    delete_custom: list[str] | None = None,
 ) -> str:
     """One <ASSOCIATION> block (a reference). `keys` are this entity's attributes, in the
-    target's key order; `target_keys` only when the target's key names differ. `use` brings in
-    target attributes as (column, alias) pairs; each needs a matching derived attribute."""
+    target's key order ('Attr in OtherRef' for a key another reference brings in, which writes
+    REFERENCE_ALIAS); `target_keys` only when the target's key names differ. `use` brings in
+    target attributes as (column, alias[, label]) tuples; each needs a matching derived
+    attribute. `delete_custom` is [check method, delete method] for CUSTOM/CUSTOMLIST delete
+    behaviour (either may be empty)."""
     if not keys:
         raise ScaffoldError("a reference needs at least one key attribute")
+    parsed = [parse_key(k) for k in keys]
     if target_keys and len(target_keys) != len(keys):
         raise ScaffoldError("target_keys must have one entry per key")
-    if delete_behaviour and delete_behaviour.upper() not in ("NOCHECK", "CASCADE", "CUSTOM", "CUSTOMLIST"):
+    db = (delete_behaviour or "").upper()
+    if db and db not in ("NOCHECK", "CASCADE", "CUSTOM", "CUSTOMLIST"):
         raise ScaffoldError("delete_behaviour must be NOCHECK, CASCADE, CUSTOM or CUSTOMLIST (omit for restricted)")
+    custom = None
+    if db in ("CUSTOM", "CUSTOMLIST"):
+        if not delete_custom or len(delete_custom) != 2 or not any(m.strip() for m in delete_custom):
+            raise ScaffoldError(f"delete_behaviour {db} needs delete_custom [check method, delete method] "
+                                "(either may be empty, not both), e.g. [\"Check_Remove__\", \"\"]")
+        bad = [m for m in delete_custom if m.strip() and not _METHOD_NAME.fullmatch(m.strip())]
+        if bad:
+            raise ScaffoldError(f"delete_custom: {', '.join(bad)} isn't a method name")
+        custom = f"({delete_custom[0].strip()},{delete_custom[1].strip()})"
+    elif delete_custom:
+        raise ScaffoldError("delete_custom goes with delete_behaviour CUSTOM or CUSTOMLIST")
     i2, i3, i4 = indent + "   ", indent + "      ", indent + "         "
     out = [f"{indent}<ASSOCIATION>", *_cgp(properties or {}, i2), f"{i2}<NAME>{_x(name)}</NAME>",
-           f"{i2}<IS_PARENT>{int(parent)}</IS_PARENT>", f"{i2}<IS_VIEW_REFERENCE>0</IS_VIEW_REFERENCE>"]
-    if delete_behaviour:
-        out.append(f"{i2}<DELETE_BEHAVIOUR>{delete_behaviour.upper()}</DELETE_BEHAVIOUR>")
+           f"{i2}<IS_PARENT>{int(parent)}</IS_PARENT>", f"{i2}<IS_VIEW_REFERENCE>{int(view_reference)}</IS_VIEW_REFERENCE>"]
+    if db:
+        out.append(f"{i2}<DELETE_BEHAVIOUR>{db}</DELETE_BEHAVIOUR>")
+    if custom:
+        out.append(f"{i2}<DELETE_BEHAVIOUR_CUSTOM>{_x(custom)}</DELETE_BEHAVIOUR_CUSTOM>")
     out.append(f"{i2}<TO_ENTITY>{_x(to_entity)}</TO_ENTITY>")
     out.append(f"{i2}<ATTRIBUTES>")
-    for k in keys:
-        out += [f"{i3}<ASSOCIATION_ATTRIBUTE>", f"{i4}<NAME>{_x(k)}</NAME>", f"{i3}</ASSOCIATION_ATTRIBUTE>"]
+    for k, ref in parsed:
+        out += [f"{i3}<ASSOCIATION_ATTRIBUTE>", f"{i4}<NAME>{_x(k)}</NAME>"]
+        if ref:
+            out.append(f"{i4}<REFERENCE_ALIAS>{_x(ref)}</REFERENCE_ALIAS>")
+        out.append(f"{i3}</ASSOCIATION_ATTRIBUTE>")
     out.append(f"{i2}</ATTRIBUTES>")
-    if target_keys and any(a != b for a, b in zip(keys, target_keys)):
-        pairs = ",".join(f"{a}->{b}" for a, b in zip(keys, target_keys))
+    names = [k for k, _ in parsed]
+    if target_keys and any(a != b for a, b in zip(names, target_keys)):
+        pairs = ",".join(f"{a}->{b}" for a, b in zip(names, target_keys))
         out += [f"{i2}<DB_REFERENCE_KEYS>", f"{i3}<DB_REFERENCE_KEY>",
                 f"{i4}<KEYS_LIST>{_x(chr(34) + pairs + chr(34))}</KEYS_LIST>", f"{i3}</DB_REFERENCE_KEY>",
                 f"{i2}</DB_REFERENCE_KEYS>"]
     if use:
         out.append(f"{i2}<USE_DEFINITIONS>")
-        for col, alias in use:
+        for col, alias, *rest in use:
+            label = rest[0] if rest else None
             out += [f"{i3}<USE_DEFINITION>", f"{i4}<COLUMN_NAME>{_x(col)}</COLUMN_NAME>"]
             if alias:
                 out.append(f"{i4}<COLUMN_ALIAS>{_x(alias)}</COLUMN_ALIAS>")
+            if label:  # quoted, as in every Core NAME_OF_LABEL
+                out.append(f"{i4}<NAME_OF_LABEL>{_x(chr(34) + label.strip(chr(34)) + chr(34))}</NAME_OF_LABEL>")
             out.append(f"{i3}</USE_DEFINITION>")
         out.append(f"{i2}</USE_DEFINITIONS>")
     out.append(f"{indent}</ASSOCIATION>")
     return "\n".join(out)
 
 
-def use_pairs(columns: list[str] | None, aliases: list[str] | None) -> list[tuple[str, str | None]] | None:
-    """use_columns / use_aliases (one alias per column, '' for none) -> reference_xml's `use`."""
+def use_pairs(columns: list[str] | None, aliases: list[str] | None,
+              labels: list[str] | None = None) -> list[tuple[str, str | None, str | None]] | None:
+    """use_columns / use_aliases / use_labels (one per column, '' for none) -> reference_xml's `use`."""
     if not columns:
+        if aliases or labels:
+            raise ScaffoldError("use_aliases and use_labels go with use_columns")
         return None
     aliases = aliases or [""] * len(columns)
+    labels = labels or [""] * len(columns)
     if len(aliases) != len(columns):
         raise ScaffoldError("use_aliases needs one entry per use_columns entry")
-    return [(c, a or None) for c, a in zip(columns, aliases)]
+    if len(labels) != len(columns):
+        raise ScaffoldError("use_labels needs one entry per use_columns entry")
+    return [(c, a or None, lb or None) for c, a, lb in zip(columns, aliases, labels)]
 
 
 _TYPE = re.compile(r"([A-Za-z_]+)\s*(?:\(\s*([^()]*?)\s*\))?\s*(?:/\s*([A-Za-z]+))?")
@@ -302,8 +348,8 @@ def parse_type(text: str) -> dict:
 
 ATTRIBUTE_KEYS = ("name", "datatype", "flags", "length", "precision", "format", "enumeration", "boolean_values",
                   "derived", "public", "properties")
-ASSOCIATION_KEYS = ("name", "to_entity", "keys", "target_keys", "use_columns", "use_aliases", "delete_behaviour",
-                    "parent", "properties")
+ASSOCIATION_KEYS = ("name", "to_entity", "keys", "target_keys", "use_columns", "use_aliases", "use_labels",
+                    "delete_behaviour", "delete_custom", "parent", "view_reference", "properties")
 STATE_KEYS = ("name", "type", "entry_actions", "exit_actions", "transitions")
 TRANSITION_KEYS = ("event", "condition", "do_action", "to_state")
 STATE_TYPES = {"STATE": "STATE", "INITIAL": "INITIAL_STATE", "INITIAL_STATE": "INITIAL_STATE",
@@ -444,19 +490,41 @@ def entity_xml(
     declared = {a["name"] for a in attrs}
 
     assoc_xml, used = [], set()
+    by_name = {a["name"]: a for a in assocs}
+    via_ref: set[str] = set()  # unaliased use columns that key another reference (Attr in OtherRef)
     for a in assocs:
-        missing = [k for k in a["keys"] if k not in declared]
-        if missing:
-            raise ScaffoldError(f"association {a['name']}: key {', '.join(missing)} isn't one of the attributes")
         try:
-            use = use_pairs(a.get("use_columns"), a.get("use_aliases"))
-            assoc_xml.append(reference_xml(a["name"], a["to_entity"], a["keys"], a.get("target_keys"), use,
-                                           a.get("delete_behaviour"), bool(a.get("parent")), a.get("properties")))
+            parsed = [parse_key(k) for k in a["keys"]]
         except ScaffoldError as e:
             raise ScaffoldError(f"association {a['name']}: {e}") from None
-        for col, alias in use or []:
+        missing = [k for k, ref in parsed if not ref and k not in declared]
+        if missing:
+            raise ScaffoldError(f"association {a['name']}: key {', '.join(missing)} isn't one of the attributes")
+        for k, ref in parsed:
+            if not ref:
+                continue
+            other = by_name.get(ref)
+            if not other or other is a:
+                raise ScaffoldError(f"association {a['name']}: key {k} in {ref}, but {ref} isn't another of the associations")
+            cols, aliases = other.get("use_columns") or [], other.get("use_aliases") or []
+            plain = [c for i, c in enumerate(cols) if not (aliases[i] if i < len(aliases) else "")]
+            if k not in plain:
+                raise ScaffoldError(f"association {a['name']}: key {k} in {ref} needs {ref} to bring in {k} "
+                                    "(use_columns, with no alias)")
+            via_ref.add(k)
+    for a in assocs:
+        try:
+            use = use_pairs(a.get("use_columns"), a.get("use_aliases"), a.get("use_labels"))
+            assoc_xml.append(reference_xml(a["name"], a["to_entity"], a["keys"], a.get("target_keys"), use,
+                                           a.get("delete_behaviour"), bool(a.get("parent")), a.get("properties"),
+                                           view_reference=bool(a.get("view_reference")),
+                                           delete_custom=a.get("delete_custom")))
+        except ScaffoldError as e:
+            raise ScaffoldError(f"association {a['name']}: {e}") from None
+        for col, alias, _ in use or []:
             used.add(alias or col)
-            if (alias or col) not in declared:
+            keys_other = not alias and col in via_ref
+            if (alias or col) not in declared and not keys_other:
                 notes.append(f"{a['name']} brings in {alias or col}, but there's no derived attribute of that name to hold it.")
     for a in attrs:
         if a.get("derived") and a["name"] not in used and "DB_SQL_IMPLEMENTATION" not in (a.get("properties") or {}):

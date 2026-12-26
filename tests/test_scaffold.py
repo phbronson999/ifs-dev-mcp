@@ -707,6 +707,54 @@ async def test_views_storage_projection_client_headers(env):
 
 
 @live
+async def test_fragment_and_its_plsvc_generate_through_a_projection(env):
+    """A new Cust fragment with a function, its .plsvc (no projection offered) and a new Cust
+    projection that includes it: the projection generates with the fragment's implementation."""
+    sc, g = env
+    r = await sc.file("fragment", "CExampleThingDialog", component="APPSRV")
+    assert r["path"].name == "CExampleThingDialog-Cust.fragment" and r["path"].parent.name == "appsrv"
+    assert "include fragment CExampleThingDialog;" in r["notes"][0]
+    sc.write(r["path"], r["text"].rstrip() + "\n\nfunction GetExampleText Text;\n")
+    p = await sc.file("plsvc", "CExampleThingDialog", component="APPSRV")
+    assert p["companion"] is None and "--  Fragment:     CExampleThingDialog" in p["text"], p["notes"]
+    sc.write(p["path"], p["text"] + "FUNCTION Get_Example_Text___ RETURN VARCHAR2\nIS\nBEGIN\n   RETURN NULL;\nEND Get_Example_Text___;\n")
+    j = await sc.file("projection", "CExampleThingHandling", component="APPSRV")
+    text, n = re.subn(r"(-+ FRAGMENTS -+\n)", r"\1include fragment CExampleThingDialog;\n", j["text"], count=1)
+    assert n == 1
+    sc.write(j["path"], text)
+    await _generate_clean(g, j["path"])
+    gen = sc.s.gen_root / "db" / "appsrv" / "database" / "appsrv"
+    assert "Get_Example_Text___" in (gen / "CExampleThingHandling-Base.plsvc").read_text("utf-8", errors="replace")
+
+
+async def test_fragment_kind_and_the_model_a_plsvc_belongs_to(tmp_path):
+    ws, core = tmp_path / "workspace", tmp_path / "core"
+    frag = core / "order" / "model" / "order" / "CustomerOrderDialog.fragment"
+    frag.parent.mkdir(parents=True)
+    frag.write_text('fragment CustomerOrderDialog;\ncomponent ORDER;\nlayer Core;\ndescription "An order dialog";\n')
+    sc = Scaffold(dataclasses.replace(S, core=str(core), cust=str(ws)))
+    r = await sc.file("fragment", "CustomerOrderDialog")
+    assert r["extends"] == frag and r["path"] == ws / "order" / "model" / "order" / "CustomerOrderDialog-Cust.fragment"
+    assert r["text"].startswith('fragment CustomerOrderDialog;\ncomponent ORDER;\nlayer Cust;\ndescription "An order dialog";\n')
+    assert [ln for ln in r["text"].splitlines() if ln.startswith("---")] == [
+        "--------------------------------- FRAGMENTS ---------------------------------",
+        "----------------------------- CLIENT FRAGMENTS ------------------------------",
+        "--------------------------- PROJECTION FRAGMENTS ----------------------------"]
+    # A Core fragment's .plsvc needs a -Cust.fragment, not a -Cust.projection
+    p = await sc.file("plsvc", "CustomerOrderDialog")
+    assert p["companion"][0].name == "CustomerOrderDialog-Cust.fragment" and "--  Fragment:" in p["text"]
+    # A new Cust unit's .plsvc: its fragment in the workspace, or a projection when there's none
+    with pytest.raises(ScaffoldError, match="no Core projection/fragment named CExampleDialog"):
+        await sc.file("plsvc", "CExampleDialog")
+    (ws / "appsrv" / "model" / "appsrv").mkdir(parents=True)
+    (ws / "appsrv" / "model" / "appsrv" / "CExampleDialog-Cust.fragment").write_text("fragment CExampleDialog;\n")
+    p = await sc.file("plsvc", "CExampleDialog")
+    assert p["companion"] is None and p["path"].parents[1].name == "appsrv" and "--  Fragment:" in p["text"]
+    p = await sc.file("plsvc", "CExampleHandling", component="APPSRV")
+    assert p["companion"][0].name == "CExampleHandling-Cust.projection" and "--  Logical unit:" in p["text"]
+
+
+@live
 async def test_scaffold_entity_generates_lookup_list_reference_and_states(env, tmp_path):
     sc, g = env
     r = sc.new_entity("CExampleColor", "APPSRV", kind="lookup", validity="ActiveHiddenBlocked", attributes=[
